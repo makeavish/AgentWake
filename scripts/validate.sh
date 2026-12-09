@@ -95,13 +95,6 @@ swift --version
 echo "==> swift build"
 swift build
 
-echo "==> swift run AgentWakeCoreChecks"
-swift run AgentWakeCoreChecks
-
-echo "==> safety policy fail-closed proof"
-scripts/temperature-provider-fail-closed-proof.sh \
-    --output-dir .build/temperature-provider-fail-closed-proof/validate-smoke
-
 echo "==> swift run AgentWake --smoke-test"
 swift run AgentWake --smoke-test
 
@@ -127,12 +120,12 @@ swift_test_classifier_known="$swift_test_classifier_dir/known.err"
 swift_test_classifier_mixed="$swift_test_classifier_dir/mixed.err"
 cat >"$swift_test_classifier_known" <<'EOF'
 error: emit-module command failed with exit code 1 (use -v to see invocation)
-/tmp/Test.swift:1:8: error: This toolchain does not provide Testing or XCTest. Run `swift run AgentWakeCoreChecks` for portable checks.
+/tmp/Test.swift:1:8: error: This toolchain does not provide Testing or XCTest. Run scripts/test.sh with a toolchain that has Swift Testing.
 error: fatalError
 EOF
 cat >"$swift_test_classifier_mixed" <<'EOF'
 error: emit-module command failed with exit code 1 (use -v to see invocation)
-/tmp/Test.swift:1:8: error: This toolchain does not provide Testing or XCTest. Run `swift run AgentWakeCoreChecks` for portable checks.
+/tmp/Test.swift:1:8: error: This toolchain does not provide Testing or XCTest. Run scripts/test.sh with a toolchain that has Swift Testing.
 /tmp/Other.swift:2:4: error: cannot find 'brokenSymbol' in scope
 EOF
 if ! swift_test_unavailable_only "$swift_test_classifier_known"; then

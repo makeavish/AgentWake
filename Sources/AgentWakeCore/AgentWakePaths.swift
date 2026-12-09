@@ -7,9 +7,18 @@ public struct AgentWakePaths: Equatable, Sendable {
         self.applicationSupportDirectory = applicationSupportDirectory
     }
 
+    /// Set to run AgentWake against a different data directory, for development
+    /// and tests. The app, CLI and hook adapter all honour it.
+    public static let overrideEnvironmentKey = "AGENTWAKE_APP_SUPPORT_DIR"
+
     public static func defaultPaths(
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> AgentWakePaths {
+        if let override = environment[overrideEnvironmentKey], override.hasPrefix("/") {
+            return AgentWakePaths(applicationSupportDirectory: URL(fileURLWithPath: override, isDirectory: true))
+        }
+
         let directory = fileManager.homeDirectoryForCurrentUser
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Application Support", isDirectory: true)

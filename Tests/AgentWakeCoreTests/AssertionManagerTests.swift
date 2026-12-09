@@ -93,7 +93,7 @@ final class AssertionManagerTests: XCTestCase {
 }
 
 #else
-#error("This toolchain does not provide Testing or XCTest. Run `swift run AgentWakeCoreChecks` for portable checks.")
+#error("This toolchain does not provide Testing or XCTest. Run scripts/test.sh with a toolchain that has Swift Testing.")
 #endif
 
 #if canImport(Testing) || canImport(XCTest)

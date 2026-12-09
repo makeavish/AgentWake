@@ -40,25 +40,15 @@ public struct ProcessSnapshot: Equatable, Sendable {
     }
 }
 
+/// An agent process found by scanning the process table. Used only to list
+/// open agents and to offer "keep awake while open"; it never decides a hold.
 public struct AgentProcessObservation: Equatable, Sendable {
     public var agent: AgentKind
     public var snapshot: ProcessSnapshot
-    public var key: SessionKey
-    public var confidence: DetectionConfidence
-    public var source: DetectionSource
 
-    public init(
-        agent: AgentKind,
-        snapshot: ProcessSnapshot,
-        key: SessionKey,
-        confidence: DetectionConfidence = .processDetected,
-        source: DetectionSource = .processScan
-    ) {
+    public init(agent: AgentKind, snapshot: ProcessSnapshot) {
         self.agent = agent
         self.snapshot = snapshot
-        self.key = key
-        self.confidence = confidence
-        self.source = source
     }
 }
 
@@ -97,15 +87,7 @@ public struct AgentProcessDetector: Sendable {
                 continue
             }
 
-            let executableIdentity = snapshot.executablePath ?? "process:\(snapshot.executableName)"
-            let key = SessionKey(
-                pid: snapshot.pid,
-                processStartTime: snapshot.processStartTime,
-                executablePathHash: StablePathHash.sha256(executableIdentity),
-                executablePathHashIsVerified: snapshot.executablePath != nil
-            )
-
-            return AgentProcessObservation(agent: kind, snapshot: snapshot, key: key)
+            return AgentProcessObservation(agent: kind, snapshot: snapshot)
         }
 
         return nil

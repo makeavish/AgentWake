@@ -176,6 +176,10 @@ public enum UnixSocketIO {
     }
 }
 
+public extension AgentWakePrivilegedHelperManaging {
+    func removeLegacyServiceRegistration() {}
+}
+
 public enum LidHelperInstallState: Equatable, Sendable {
     case ready
     case notInstalled
@@ -184,6 +188,8 @@ public enum LidHelperInstallState: Equatable, Sendable {
 }
 
 public protocol AgentWakePrivilegedHelperManaging: Sendable {
+    /// Best-effort removal of what an older AgentWake registered. No prompt.
+    func removeLegacyServiceRegistration()
     func installState() -> LidHelperInstallState
     func statusMessage() -> String
     /// Installs or updates the helper. Shows one administrator prompt.
@@ -252,11 +258,7 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
         }
         let expectedHash = SHA256.hash(data: helperData).map { String(format: "%02x", $0) }.joined()
 
-        // Versions before 0.4 registered the helper with Service Management,
-        // which runs it from inside the app bundle. Remove that registration.
-        if #available(macOS 13.0, *) {
-            try? SMAppService.daemon(plistName: AgentWakeHelperConstants.plistName).unregister()
-        }
+        removeLegacyServiceRegistration()
 
         try runAdministratorShellScript(
             Self.installScript(
@@ -277,13 +279,15 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
     }
 
     public func unregister() throws -> String {
-        if #available(macOS 13.0, *) {
-            try? SMAppService.daemon(plistName: AgentWakeHelperConstants.plistName).unregister()
-        }
+        removeLegacyServiceRegistration()
 
         let fileManager = FileManager.default
-        let installed = fileManager.fileExists(atPath: AgentWakeHelperConstants.installedHelperPath)
-            || fileManager.fileExists(atPath: AgentWakeHelperConstants.installedPlistPath)
+        let installed = [
+            AgentWakeHelperConstants.installedHelperPath,
+            AgentWakeHelperConstants.installedPlistPath,
+            AgentWakeHelperConstants.legacyInstalledHelperPath,
+            AgentWakeHelperConstants.legacyInstalledPlistPath
+        ].contains { fileManager.fileExists(atPath: $0) }
         guard installed || installState() != .notInstalled else {
             return "Helper: not installed"
         }
@@ -292,7 +296,27 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
         return "Helper: removed"
     }
 
+    /// AgentWake 0.3 registered its helper with Service Management, which ran
+    /// it as root from inside the app bundle. Drop that registration if it is
+    /// still there. Needs no password; does nothing if there is none.
+    public func removeLegacyServiceRegistration() {
+        if #available(macOS 13.0, *) {
+            try? SMAppService.daemon(plistName: "\(AgentWakeHelperConstants.legacyLabel).plist").unregister()
+        }
+    }
+
     // MARK: - Scripts run as root
+
+    /// Stops and removes the 0.3 helper, and tells launchd not to start that
+    /// label again even if an old registration resurfaces.
+    static func legacyCleanupCommands() -> [String] {
+        let legacy = AgentWakeHelperConstants.legacyLabel
+        return [
+            "(/bin/launchctl bootout \(shellQuote("system/\(legacy)")) >/dev/null 2>&1 || /usr/bin/true)",
+            "(/bin/launchctl disable \(shellQuote("system/\(legacy)")) >/dev/null 2>&1 || /usr/bin/true)",
+            "/bin/rm -f \(shellQuote(AgentWakeHelperConstants.legacyInstalledPlistPath)) \(shellQuote(AgentWakeHelperConstants.legacyInstalledHelperPath)) \(shellQuote(AgentWakeHelperConstants.legacySocketPath))"
+        ]
+    }
 
     /// Each line is one command. They are joined with `&&`, so any failure stops
     /// the install before the next step.
@@ -301,7 +325,7 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
         let helper = AgentWakeHelperConstants.installedHelperPath
         let plist = AgentWakeHelperConstants.installedPlistPath
         let staging = "\(helper).installing"
-        return [
+        return legacyCleanupCommands() + [
             "/bin/mkdir -p /Library/PrivilegedHelperTools",
             // Copy first, then check the copy. The bundle is user-writable, so the
             // file could change between the app reading it and root copying it.
@@ -321,7 +345,7 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
     static func uninstallScript() -> [String] {
         let label = AgentWakeHelperConstants.label
         let ledger = AgentWakeHelperConstants.ledgerPath
-        return [
+        return legacyCleanupCommands() + [
             // Stopping the helper makes it restore lid sleep on its way out.
             "(/bin/launchctl bootout \(shellQuote("system/\(label)")) >/dev/null 2>&1 || /usr/bin/true)",
             // If its record is still there, the restore did not happen. Do it here.

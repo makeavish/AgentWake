@@ -1,9 +1,9 @@
 import Foundation
 
 public enum AgentWakeHelperConstants {
-    public static let label = "com.makeavish.AgentWake.Helper"
+    public static let label = "com.makeavish.AgentWake.LidHelper"
     public static let plistName = "\(label).plist"
-    public static let socketPath = "/var/run/agentwake-helper.sock"
+    public static let socketPath = "/var/run/agentwake-lid-helper.sock"
     /// Where the helper ships inside the app bundle.
     public static let bundledHelperRelativePath = "Contents/Library/PrivilegedHelperTools/AgentWakeHelper"
     /// Where the helper runs from. Root-owned, so nothing running as the user can replace it.
@@ -12,6 +12,14 @@ public enum AgentWakeHelperConstants {
     public static let ledgerPath = "/Library/Application Support/AgentWake/helper-ledger.json"
     /// Bumped whenever the app and helper must be updated together.
     public static let protocolVersion = 2
+
+    /// The helper that AgentWake 0.3 installed. It ran from inside the app
+    /// bundle under this label. Installing or removing the current helper also
+    /// removes it.
+    public static let legacyLabel = "com.makeavish.AgentWake.Helper"
+    public static let legacyInstalledHelperPath = "/Library/PrivilegedHelperTools/\(legacyLabel)"
+    public static let legacyInstalledPlistPath = "/Library/LaunchDaemons/\(legacyLabel).plist"
+    public static let legacySocketPath = "/var/run/agentwake-helper.sock"
 }
 
 public enum LidHelperCommand: String, Codable, Equatable, Sendable {

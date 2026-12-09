@@ -189,6 +189,65 @@ struct IntegrationContractTests {
         #expect(written.contains("agent-turn-complete"))
     }
 
+    @Test func theRealAdapterBinaryCarriesATurnFromHookToHold() throws {
+        // Runs the built adapter the way an agent would: payload on stdin, no
+        // arguments beyond the installed command line. Everything lands in a
+        // scratch directory.
+        let adapter = try #require(builtAdapterURL(), "the adapter binary was not built next to the tests")
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        func runHook(_ payload: String) throws -> (status: Int32, output: Data, seconds: TimeInterval) {
+            let process = Process()
+            process.executableURL = adapter
+            process.arguments = ["--mode", "claude-hook", "--agent", "claude-code", "--host", "claude-code",
+                                 "--owner-marker", ClaudeCodeConfigPatcher.manifest.ownerMarker]
+            process.environment = [AgentWakePaths.overrideEnvironmentKey: directory.path]
+            let input = Pipe()
+            let output = Pipe()
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = output
+            let started = Date()
+            try process.run()
+            input.fileHandleForWriting.write(Data(payload.utf8))
+            try input.fileHandleForWriting.close()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, data, Date().timeIntervalSince(started))
+        }
+
+        let paths = AgentWakePaths(applicationSupportDirectory: directory)
+        let monitor = AgentMonitor(snapshotProvider: NoProcesses(), spool: EventSpool(paths: paths))
+
+        let prompt = try runHook(#"{"hook_event_name":"UserPromptSubmit","session_id":"e2e","prompt_id":"turn-1","prompt":"secret"}"#)
+        #expect(prompt.status == 0)
+        #expect(prompt.output.isEmpty, "a hook must print nothing, or the agent may treat it as a decision")
+        #expect(prompt.seconds < 2)
+        _ = try runHook(#"{"hook_event_name":"PreToolUse","session_id":"e2e","prompt_id":"turn-1","tool_name":"Bash"}"#)
+
+        let spooled = try FileManager.default.contentsOfDirectory(atPath: paths.eventSpoolDirectory.path)
+        #expect(spooled.count == 2)
+        for name in spooled {
+            let text = try String(contentsOf: paths.eventSpoolDirectory.appendingPathComponent(name), encoding: .utf8)
+            #expect(!text.contains("secret") && !text.contains("Bash"))
+        }
+
+        monitor.poll()
+        #expect(monitor.aggregateHoldState.shouldHold)
+        // The adapter reported its real ancestors, so the monitor is watching this test process.
+        #expect(monitor.sessions.first?.process?.pid == ProcessInfo.processInfo.processIdentifier)
+        #expect(monitor.sessions.first?.processConfirmed == true)
+
+        _ = try runHook(#"{"hook_event_name":"Stop","session_id":"e2e","prompt_id":"turn-1","background_tasks":[]}"#)
+        monitor.poll()
+        #expect(!monitor.aggregateHoldState.shouldHold)
+
+        // Unknown events, bad input and an unwritable data directory all exit cleanly.
+        #expect(try runHook(#"{"hook_event_name":"SomethingNew","session_id":"e2e"}"#).status == 0)
+        #expect(try runHook("not json at all").status == 0)
+    }
+
     // MARK: - Claude settings.json
 
     @Test func claudeInstallPreservesTheUsersFile() throws {
@@ -467,6 +526,25 @@ private func codexContext() -> HookAdapterContext {
 private func fixtureData(_ name: String, extension ext: String) throws -> Data {
     let url = try #require(Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Fixtures"))
     return try Data(contentsOf: url)
+}
+
+private struct NoProcesses: ProcessSnapshotProviding {
+    func snapshots() throws -> [ProcessSnapshot] {
+        []
+    }
+}
+
+/// The adapter binary sits next to the test bundle in the build products.
+private func builtAdapterURL() -> URL? {
+    var directory = Bundle.module.bundleURL
+    for _ in 0..<6 {
+        directory.deleteLastPathComponent()
+        let candidate = directory.appendingPathComponent("AgentWakeHookAdapter")
+        if FileManager.default.isExecutableFile(atPath: candidate.path) {
+            return candidate
+        }
+    }
+    return nil
 }
 
 private func temporaryDirectory() throws -> URL {

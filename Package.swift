@@ -74,7 +74,8 @@ let package = Package(
         ),
         .testTarget(
             name: "AgentWakeContractTests",
-            dependencies: ["AgentWakeCore"],
+            // The adapter is listed so its binary is built for the end-to-end test.
+            dependencies: ["AgentWakeCore", "AgentWakeHookAdapter"],
             resources: [
                 .copy("Fixtures")
             ]
