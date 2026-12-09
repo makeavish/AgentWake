@@ -59,7 +59,22 @@ public struct UnixLidHelperClient: LidHelperClient {
 
         do {
             try UnixSocketIO.withAddress(path: socketPath) { address, length in
-                guard Darwin.connect(descriptor, address, length) == 0 else {
+                // A refused connection can just mean the helper's queue is full
+                // for a moment, so try a few times before concluding it is gone.
+                var attempt = 0
+                while Darwin.connect(descriptor, address, length) != 0 {
+                    let reason = errno
+                    attempt += 1
+                    if reason == EINTR {
+                        continue
+                    }
+                    if reason == ECONNREFUSED, attempt < 6 {
+                        usleep(100_000)
+                        continue
+                    }
+                    if reason == EACCES || reason == EPERM {
+                        throw AgentWakeHelperError.unavailable("The helper is installed for a different user.")
+                    }
                     throw AgentWakeHelperError.notInstalled
                 }
             }
@@ -99,6 +114,21 @@ public enum UnixSocketIO {
         _ = setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, size)
         var on: Int32 = 1
         _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    /// Whether a failed `accept` is worth retrying. A client that disconnects
+    /// before it is accepted, a signal, or a brief shortage of descriptors are
+    /// all passing conditions. Anything else means the listener itself is gone.
+    public static func shouldKeepAccepting(after error: Int32) -> Bool {
+        switch error {
+        case EINTR, ECONNABORTED:
+            return true
+        case EMFILE, ENFILE, ENOBUFS, ENOMEM:
+            usleep(100_000)
+            return true
+        default:
+            return false
+        }
     }
 
     /// Reads until the peer closes its sending side.

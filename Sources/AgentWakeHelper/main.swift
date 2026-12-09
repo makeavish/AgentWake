@@ -8,9 +8,6 @@ import Foundation
 // short lease, and put the previous value back when the lease lapses, a limit
 // is reached, or it is told to stop. All decisions live in `LidHelperCore`.
 
-private let maxRequestBytes = 16 * 1024
-private let socketTimeoutSeconds = 3
-
 private struct PmsetPowerBackend: LidHelperPowerBackend {
     func currentDisablesleep() throws -> Int {
         try PmsetReader.currentDisablesleep()
@@ -77,9 +74,6 @@ private func allowedUID(from arguments: [String]) -> UInt32? {
 }
 
 private func runDaemon(allowedUID: UInt32?) -> Never {
-    // A client that disconnects early must not be able to kill the helper.
-    signal(SIGPIPE, SIG_IGN)
-
     let queue = DispatchQueue(label: "com.makeavish.AgentWake.Helper.core")
     let core = LidHelperCore(
         backend: PmsetPowerBackend(),
@@ -115,73 +109,24 @@ private func runDaemon(allowedUID: UInt32?) -> Never {
     }
     termination.resume()
 
-    let listener = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard listener >= 0 else {
-        log("could not create socket: \(String(cString: strerror(errno)))")
-        exit(1)
-    }
-    _ = fcntl(listener, F_SETFD, FD_CLOEXEC)
-    unlink(AgentWakeHelperConstants.socketPath)
-
-    do {
-        try UnixSocketIO.withAddress(path: AgentWakeHelperConstants.socketPath) { address, length in
-            guard bind(listener, address, length) == 0 else {
-                throw HelperError("bind failed: \(String(cString: strerror(errno)))")
-            }
-        }
-    } catch {
-        log(error.localizedDescription)
-        exit(1)
-    }
-
     // Only the user the helper was installed for may connect.
-    _ = chown(AgentWakeHelperConstants.socketPath, allowedUID ?? 0, 0)
-    _ = chmod(AgentWakeHelperConstants.socketPath, 0o600)
-
-    guard listen(listener, 8) == 0 else {
-        log("listen failed: \(String(cString: strerror(errno)))")
+    let server = LidHelperSocketServer(
+        socketPath: AgentWakeHelperConstants.socketPath,
+        core: core,
+        coreQueue: queue,
+        socketOwnerUID: allowedUID
+    )
+    do {
+        try server.start()
+    } catch {
+        log("could not listen: \(error.localizedDescription)")
         exit(1)
     }
     log("listening; allowed uid \(allowedUID.map(String.init) ?? "root only")")
 
-    while true {
-        let client = accept(listener, nil, nil)
-        if client < 0 {
-            if errno == EINTR {
-                continue
-            }
-            log("accept failed: \(String(cString: strerror(errno)))")
-            exit(1)
-        }
-
-        // Deadlines on both directions: a client that connects and says nothing
-        // is dropped after a few seconds instead of blocking everyone else.
-        UnixSocketIO.configure(client, timeoutSeconds: socketTimeoutSeconds)
-        serve(client, core: core, queue: queue)
-        close(client)
-    }
-}
-
-private func serve(_ client: Int32, core: LidHelperCore, queue: DispatchQueue) {
-    var uid = uid_t()
-    var gid = gid_t()
-    guard getpeereid(client, &uid, &gid) == 0 else {
-        return
-    }
-
-    let response: LidHelperResponse
-    do {
-        let data = try UnixSocketIO.read(from: client, maxBytes: maxRequestBytes)
-        let request = try JSONDecoder().decode(LidHelperRequest.self, from: data)
-        response = queue.sync {
-            core.handle(request, peerUID: uid)
-        }
-    } catch {
-        response = LidHelperResponse(ok: false, message: "Bad request", refusal: .badRequest)
-    }
-
-    if let data = try? JSONEncoder().encode(response) {
-        try? UnixSocketIO.write(data, to: client)
+    // The timer, the signal handler and the socket thread do the work from here.
+    withExtendedLifetime([timer, termination] as [Any]) {
+        dispatchMain()
     }
 }
 

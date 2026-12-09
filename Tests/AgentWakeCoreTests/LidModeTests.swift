@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import AgentWakeCore
@@ -225,6 +226,94 @@ struct LidHelperCoreTests {
         let parsed = try PropertyListSerialization.propertyList(from: Data(plist.utf8), format: nil) as? [String: Any]
         #expect(parsed?["Label"] as? String == AgentWakeHelperConstants.label)
         #expect((parsed?["ProgramArguments"] as? [String])?.first == AgentWakeHelperConstants.installedHelperPath)
+    }
+}
+
+/// The helper's socket, run unprivileged against a real client.
+struct LidHelperSocketTests {
+    private func startServer(timeoutSeconds: Int = 1) throws -> (LidHelperSocketServer, UnixLidHelperClient, FakePower, String) {
+        // Unix socket paths are short, so this lives directly under /tmp.
+        let path = "/tmp/aw-helper-\(UUID().uuidString.prefix(8)).sock"
+        let power = FakePower()
+        let core = LidHelperCore(backend: power, ledgerStore: MemoryLedger(), allowedUID: getuid())
+        let server = LidHelperSocketServer(
+            socketPath: path,
+            core: core,
+            coreQueue: DispatchQueue(label: "test.helper.core"),
+            socketOwnerUID: getuid(),
+            timeoutSeconds: timeoutSeconds
+        )
+        try server.start()
+        return (server, UnixLidHelperClient(socketPath: path, timeoutSeconds: 5), power, path)
+    }
+
+    private func rawConnection(to path: String) throws -> Int32 {
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        try UnixSocketIO.withAddress(path: path) { address, length in
+            guard connect(descriptor, address, length) == 0 else {
+                throw UnixSocketIO.Failure(message: "connect failed")
+            }
+        }
+        return descriptor
+    }
+
+    @Test func aRealClientCanHoldAndRelease() throws {
+        let (server, client, power, path) = try startServer()
+        defer { server.stop() }
+
+        let mode = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
+        #expect(mode == 0o600, "only the owner can connect")
+
+        let held = try client.send(LidHelperRequest(command: .hold, ttlSeconds: 90))
+        #expect(held.ok && held.holding)
+        #expect(power.value == 1)
+        #expect(try client.send(LidHelperRequest(command: .status)).holding)
+        #expect(try client.send(LidHelperRequest(command: .release)).holding == false)
+        #expect(power.value == 0)
+    }
+
+    @Test func aSilentClientIsDroppedInsteadOfBlockingEveryoneElse() throws {
+        let (server, client, _, path) = try startServer(timeoutSeconds: 1)
+        defer { server.stop() }
+
+        // Connect and say nothing. The old helper waited on this forever.
+        let silent = try rawConnection(to: path)
+        defer { close(silent) }
+
+        let started = Date()
+        let response = try client.send(LidHelperRequest(command: .status))
+        #expect(response.ok)
+        #expect(Date().timeIntervalSince(started) < 4)
+    }
+
+    @Test func aClientThatLeavesEarlyDoesNotKillTheHelper() throws {
+        let (server, client, _, path) = try startServer()
+        defer { server.stop() }
+
+        for _ in 0..<5 {
+            // Connect and close at once, and send a request then vanish before the reply.
+            close(try rawConnection(to: path))
+            let leaver = try rawConnection(to: path)
+            try UnixSocketIO.write(try JSONEncoder().encode(LidHelperRequest(command: .status)), to: leaver)
+            close(leaver)
+        }
+        #expect(try client.send(LidHelperRequest(command: .status)).ok, "still serving after ten abrupt disconnects")
+    }
+
+    @Test func nonsenseIsRefusedAndAMissingHelperIsReportedAsSuch() throws {
+        let (server, client, power, path) = try startServer()
+        let garbage = try rawConnection(to: path)
+        try UnixSocketIO.write(Data("{not a request".utf8), to: garbage)
+        shutdown(garbage, SHUT_WR)
+        let reply = try JSONDecoder().decode(LidHelperResponse.self, from: UnixSocketIO.read(from: garbage, maxBytes: 4096))
+        close(garbage)
+        #expect(reply.refusal == .badRequest)
+        #expect(power.value == 0)
+
+        server.stop()
+        #expect(throws: AgentWakeHelperError.notInstalled) {
+            try client.send(LidHelperRequest(command: .status))
+        }
     }
 }
 

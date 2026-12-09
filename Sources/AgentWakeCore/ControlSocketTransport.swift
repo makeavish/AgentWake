@@ -111,7 +111,7 @@ public final class ControlSocketServer: @unchecked Sendable {
                 continue
             }
 
-            if errno == EINTR {
+            if UnixSocketIO.shouldKeepAccepting(after: errno) {
                 continue
             }
 
