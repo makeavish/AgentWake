@@ -54,6 +54,8 @@ public final class AgentMonitor: AppLifecycleComponent {
     public var replayHorizon: TimeInterval = 6 * 60 * 60
     /// Called off the monitor's queue whenever the hold decision may have changed.
     public var onChange: (@Sendable () -> Void)?
+    /// Called off the monitor's queue when a hook event for an agent is accepted.
+    public var onEventDelivered: (@Sendable (AgentKind, Date) -> Void)?
 
     private let snapshotProvider: ProcessSnapshotProviding
     private let inspector: ProcessInspecting
@@ -291,6 +293,12 @@ public final class AgentMonitor: AppLifecycleComponent {
             return
         }
         engine.apply(event, at: timestamp)
+        if let onEventDelivered {
+            let agent = event.agent
+            DispatchQueue.global(qos: .utility).async {
+                onEventDelivered(agent, timestamp)
+            }
+        }
     }
 
     private func syncWatchersOnQueue(at timestamp: Date) {

@@ -106,6 +106,8 @@ private final class SettingsViewController: NSViewController {
     private let batteryFloorStepper = NSStepper()
     private let temperatureWarningStepper = NSStepper()
     private let temperatureCutoffStepper = NSStepper()
+    private let maxLidHoursStepper = NSStepper()
+    private let maxLidHoursValueLabel = NSTextField(labelWithString: "")
     private let batteryFloorValueLabel = NSTextField(labelWithString: "")
     private let temperatureWarningValueLabel = NSTextField(labelWithString: "")
     private let temperatureCutoffValueLabel = NSTextField(labelWithString: "")
@@ -184,8 +186,7 @@ private final class SettingsViewController: NSViewController {
         closedLidModeStatusLabel.textColor = .secondaryLabelColor
         closedLidModeStatusLabel.setAccessibilityLabel("Closed-Lid Mode status")
         closedLidSafetyWarningLabel.stringValue = ClosedLidUserFacingCopy.safetyNotice(settings: AgentWakeSettings().safety)
-        closedLidSafetyWarningLabel.textColor = .systemOrange
-        closedLidSafetyWarningLabel.isHidden = true
+        closedLidSafetyWarningLabel.textColor = .secondaryLabelColor
         closedLidSafetyWarningLabel.setAccessibilityLabel("Lid-Closed Awake safety warning")
 
         configureSafetyStepper(
@@ -212,7 +213,15 @@ private final class SettingsViewController: NSViewController {
             max: 105,
             increment: 1
         )
-        safetyDetailLabel.stringValue = "Battery floor and direct sensor temperature cutoff are enforced now."
+        configureSafetyStepper(
+            maxLidHoursStepper,
+            label: maxLidHoursValueLabel,
+            title: "Time limit",
+            min: Double(SafetySettings.maxLidClosedHoursRange.lowerBound),
+            max: Double(SafetySettings.maxLidClosedHoursRange.upperBound),
+            increment: 1
+        )
+        safetyDetailLabel.stringValue = "The battery floor, critical thermal pressure from macOS, and the time limit always apply. The temperature cutoff applies only on Macs where the sensor's readings can be verified; Copy Diagnostic Info shows whether yours can."
         safetyDetailLabel.textColor = .secondaryLabelColor
         safetyDetailLabel.setAccessibilityLabel("Safety settings detail")
 
@@ -333,7 +342,8 @@ private final class SettingsViewController: NSViewController {
         let safetyStack = NSStackView(views: [
             safetyRow(title: "Battery floor", valueLabel: batteryFloorValueLabel, stepper: batteryFloorStepper),
             safetyRow(title: "Temp warning", valueLabel: temperatureWarningValueLabel, stepper: temperatureWarningStepper),
-            safetyRow(title: "Temp cutoff", valueLabel: temperatureCutoffValueLabel, stepper: temperatureCutoffStepper)
+            safetyRow(title: "Temp cutoff", valueLabel: temperatureCutoffValueLabel, stepper: temperatureCutoffStepper),
+            safetyRow(title: "Time limit", valueLabel: maxLidHoursValueLabel, stepper: maxLidHoursStepper)
         ])
         safetyStack.orientation = .vertical
         safetyStack.alignment = .leading
@@ -433,13 +443,15 @@ private final class SettingsViewController: NSViewController {
         refreshButton.isHidden = !isStatusStale()
 
         let closedLidStatus = services.closedLidModeController.status()
-        closedLidModeStatusLabel.stringValue = closedLidDisplayText(for: closedLidStatus, holdState: holdState)
+        closedLidModeStatusLabel.stringValue = closedLidActionInFlight
+            ? "Working..."
+            : services.closedLidModeController.statusMessage()
         closedLidSafetyWarningLabel.stringValue = ClosedLidUserFacingCopy.safetyNotice(settings: services.settingsStore.settings.safety)
-        closedLidSafetyWarningLabel.isHidden = !shouldShowSafetyWarning(status: closedLidStatus)
-        enableClosedLidButton.isEnabled = !closedLidActionInFlight &&
-            canEnableClosedLidMode(status: closedLidStatus, holdState: holdState)
-        disableClosedLidButton.isEnabled = !closedLidActionInFlight &&
-            canDisableClosedLidMode(status: closedLidStatus)
+        enableClosedLidButton.title = closedLidStatus == .needsHelper ? "Install Helper..." : "Turn On"
+        enableClosedLidButton.isEnabled = !closedLidActionInFlight
+            && (!closedLidStatus.isOn || closedLidStatus == .needsHelper)
+            && closedLidStatus != .heldByOther
+        disableClosedLidButton.isEnabled = !closedLidActionInFlight && closedLidStatus.isOn
         refreshSafetyControls()
 
         let snapshots = Dictionary(
@@ -492,12 +504,9 @@ private final class SettingsViewController: NSViewController {
             return "Not installed"
         }
 
-        var parts = [snapshot.status.displayTitle]
+        var parts = [snapshot.summary]
         if snapshot.autoInstallSuppressed {
             parts.append("auto-install off")
-        }
-        if let reason = snapshot.failureReason, !reason.isEmpty {
-            parts.append(reason)
         }
         return parts.joined(separator: " - ")
     }
@@ -574,6 +583,8 @@ private final class SettingsViewController: NSViewController {
         batteryFloorValueLabel.stringValue = "\(safety.batteryFloorPercent)%"
         temperatureWarningValueLabel.stringValue = "\(safety.temperatureWarningCelsius) C"
         temperatureCutoffValueLabel.stringValue = "\(safety.temperatureCutoffCelsius) C"
+        maxLidHoursStepper.integerValue = safety.maxLidClosedHours
+        maxLidHoursValueLabel.stringValue = safety.maxLidClosedHours == 1 ? "1 hour" : "\(safety.maxLidClosedHours) hours"
     }
 
     private func integrationRow(
@@ -594,45 +605,6 @@ private final class SettingsViewController: NSViewController {
         services.settingsStore.settings.agents.first(where: { $0.id == agentID })?.isEnabled ?? false
     }
 
-    private func closedLidDisplayText(for status: ClosedLidStatus, holdState: AgentAggregateHoldState) -> String {
-        switch status {
-        case .off:
-            if !holdState.shouldHold {
-                return "Off\nStart or protect a session, or use Keep Mac Active first."
-            }
-            return "Off"
-        case .enabledByAgentWake:
-            return "Enabled\nAgentWake will restore normal sleep when current protection ends."
-        case .ownershipPending:
-            return "Finishing setup\nDisable is blocked until AgentWake confirms ownership."
-        case .enabledByOther:
-            return "Disabled by another tool\nAgentWake left it alone so it can be restored cleanly when you turn that tool off."
-        case .unknown(let reason):
-            return "Status unknown\n\(reason)"
-        }
-    }
-
-    private func canEnableClosedLidMode(status: ClosedLidStatus, holdState: AgentAggregateHoldState) -> Bool {
-        guard holdState.shouldHold else {
-            return false
-        }
-
-        switch status {
-        case .off, .unknown:
-            return true
-        case .enabledByAgentWake, .enabledByOther, .ownershipPending:
-            return false
-        }
-    }
-
-    private func canDisableClosedLidMode(status: ClosedLidStatus) -> Bool {
-        status == .enabledByAgentWake
-    }
-
-    private func shouldShowSafetyWarning(status: ClosedLidStatus) -> Bool {
-        status == .enabledByAgentWake
-    }
-
     private var isSleepProtectionPaused: Bool {
         services.agentMonitor.aggregateHoldState.isPaused
     }
@@ -645,16 +617,24 @@ private final class SettingsViewController: NSViewController {
         return referenceDate.timeIntervalSince(lastPollAt) > 30
     }
 
-    private func presentAlert(title: String, message: String, style: NSAlert.Style = .informational) {
+    private func presentAlert(
+        title: String,
+        message: String,
+        style: NSAlert.Style = .informational,
+        onDismiss: (() -> Void)? = nil
+    ) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         alert.alertStyle = style
         alert.addButton(withTitle: "OK")
         if let window = view.window {
-            beginFrontmostSheet(alert, for: window) { _ in }
+            beginFrontmostSheet(alert, for: window) { _ in
+                onDismiss?()
+            }
         } else {
             runFrontmostAlert(alert)
+            onDismiss?()
         }
     }
 
@@ -707,6 +687,7 @@ private final class SettingsViewController: NSViewController {
         safety.batteryFloorPercent = batteryFloorStepper.integerValue
         safety.temperatureWarningCelsius = temperatureWarningStepper.integerValue
         safety.temperatureCutoffCelsius = temperatureCutoffStepper.integerValue
+        safety.maxLidClosedHours = maxLidHoursStepper.integerValue
 
         if sender === temperatureWarningStepper,
            safety.temperatureWarningCelsius >= safety.temperatureCutoffCelsius {
@@ -934,34 +915,49 @@ private final class SettingsViewController: NSViewController {
     }
 
     @objc private func enableClosedLidMode() {
-        let controller = services.closedLidModeController
-        confirmClosedLidEnable(currentValue: currentDisablesleepText(controller)) { [weak self] in
-            guard let self else {
-                return
-            }
-            let services = self.services
-            self.runClosedLidModeAction {
+        let alert = NSAlert()
+        alert.messageText = "Turn On Lid-Closed Awake?"
+        alert.informativeText = ClosedLidUserFacingCopy.enableConfirmation(
+            settings: services.settingsStore.settings.safety,
+            helperInstalled: services.closedLidModeController.status() != .needsHelper
+                && services.privilegedHelperManager.installState() == .ready
+        )
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Turn On")
+        alert.addButton(withTitle: "Cancel")
+
+        let services = self.services
+        let proceed = { [weak self] in
+            self?.runClosedLidModeAction(failureTitle: "Could not turn on Lid-Closed Awake") {
                 try services.enableClosedLidMode()
             }
+        }
+        if let window = view.window {
+            beginFrontmostSheet(alert, for: window) { response in
+                if response == .alertFirstButtonReturn {
+                    proceed()
+                }
+            }
+        } else if runFrontmostAlert(alert) == .alertFirstButtonReturn {
+            proceed()
         }
     }
 
     @objc private func disableClosedLidMode() {
-        let controller = services.closedLidModeController
-        runClosedLidModeAction {
-            try controller.disable()
+        let services = self.services
+        runClosedLidModeAction(failureTitle: "Lid sleep may still be disabled") {
+            try services.disableClosedLidMode()
         }
     }
 
-    private func runClosedLidModeAction(action: @escaping @Sendable () throws -> String) {
+    /// Runs off the main thread: it can wait on an administrator prompt.
+    private func runClosedLidModeAction(failureTitle: String, action: @escaping @Sendable () throws -> String) {
         guard !closedLidActionInFlight else {
             return
         }
 
         closedLidActionInFlight = true
-        closedLidModeStatusLabel.stringValue = "Waiting for helper approval"
-        enableClosedLidButton.isEnabled = false
-        disableClosedLidButton.isEnabled = false
+        refresh()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try action() }
@@ -971,57 +967,12 @@ private final class SettingsViewController: NSViewController {
                 }
 
                 self.closedLidActionInFlight = false
-                switch result {
-                case .success:
-                    self.refresh()
-                case .failure(let error):
-                    self.refresh()
-                    self.presentAlert(title: "Closed-Lid Mode failed", message: error.localizedDescription, style: .warning)
+                self.refresh()
+                if case .failure(let error) = result {
+                    self.presentAlert(title: failureTitle, message: error.localizedDescription, style: .warning)
                 }
             }
         }
-    }
-
-    private func currentDisablesleepText(_ controller: ClosedLidModeController) -> String {
-        do {
-            return String(try controller.currentDisablesleepValue())
-        } catch {
-            return "unknown"
-        }
-    }
-
-    private func confirmClosedLidEnable(currentValue: String, onContinue: @escaping () -> Void) {
-        let alert = NSAlert()
-        alert.messageText = "Turn On Lid-Closed Awake?"
-        alert.informativeText = closedLidEnableConfirmationText(currentValue: currentValue)
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Continue")
-        alert.addButton(withTitle: "Cancel")
-
-        if let window = view.window {
-            beginFrontmostSheet(alert, for: window) { response in
-                guard response == .alertFirstButtonReturn else {
-                    return
-                }
-                onContinue()
-            }
-        } else if runFrontmostAlert(alert) == .alertFirstButtonReturn {
-            onContinue()
-        }
-    }
-
-    private func closedLidEnableConfirmationText(currentValue: String) -> String {
-        var message = """
-        AgentWake will use its installed helper to disable lid sleep now, then restore normal sleep when current protection ends. If the helper still needs approval, macOS will ask once in System Settings.
-
-        Current value: \(currentValue)
-        """
-
-        if PowerSourceReader.current() == .battery {
-            message += "\n\n\(ClosedLidUserFacingCopy.safetyNotice(settings: services.settingsStore.settings.safety))"
-        }
-
-        return message
     }
 
     @objc private func repairIntegrations() {
@@ -1081,6 +1032,7 @@ private final class SettingsViewController: NSViewController {
     @objc private func refreshAction() {
         services.agentMonitor.poll()
         services.assertionManager.reconcile()
+        services.closedLidSafetyMonitor.evaluateSoon()
         refresh()
     }
 
@@ -1101,78 +1053,71 @@ private final class SettingsViewController: NSViewController {
     @objc private func uninstallAgentWake() {
         let alert = NSAlert()
         alert.messageText = "Uninstall AgentWake?"
-        alert.informativeText = "AgentWake will remove its Claude Code and Codex hooks, turn off launch at login, restore AgentWake-owned Lid-Closed Awake state, move the app to Trash, and quit. Keep saved settings if you want AgentWake to remember that hooks should not be reinstalled automatically."
+        alert.informativeText = "AgentWake will restore lid sleep, remove its Claude Code and Codex hooks, remove its helper, turn off launch at login, move the app to Trash, and quit. If any of those steps fails, it stops and keeps the app so you can try again. macOS asks for an administrator password if the helper is installed."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Uninstall")
         alert.addButton(withTitle: "Cancel")
         alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Remove saved settings for a fresh install"
+        alert.suppressionButton?.title = "Also remove saved settings"
 
-        let runUninstall = { [weak self] (removeSavedSettings: Bool) in
-            guard let self else {
-                return
-            }
-
-            var results: [String] = []
-            do {
-                try self.services.integrationManager.removeAllIntegrations(at: Date())
-                results.append("Agent hooks removed.")
-            } catch {
-                results.append("Agent hooks: \(error.localizedDescription)")
-            }
-
-            do {
-                results.append(try self.services.closedLidModeController.uninstall())
-            } catch {
-                results.append("Lid-Closed Awake: \(error.localizedDescription)")
-            }
-
-            do {
-                try LaunchAtLoginController.setEnabled(false)
-                try? self.services.settingsStore.setLaunchAtLogin(false)
-                results.append("Launch at login turned off.")
-            } catch {
-                results.append("Launch at login: \(error.localizedDescription)")
-            }
-
-            do {
-                results.append(try self.services.privilegedHelperManager.unregister())
-            } catch {
-                results.append("Helper: \(error.localizedDescription)")
-            }
-            if removeSavedSettings {
-                do {
-                    try self.services.settingsStore.removeSavedSettingsForFreshInstall()
-                    results.append("Saved settings removed for a fresh install.")
-                } catch {
-                    results.append("Saved settings: \(error.localizedDescription)")
-                }
-            } else {
-                results.append("Saved settings kept.")
-            }
-            self.services.agentMonitor.poll()
-            self.services.assertionManager.reconcile()
-            self.refresh()
-            self.moveAppToTrashAndQuit(cleanupSummary: results)
+        let proceed = { [weak self] in
+            self?.runUninstall(removeSavedSettings: alert.suppressionButton?.state == .on)
         }
-
         if let window = view.window {
             beginFrontmostSheet(alert, for: window) { response in
-                guard response == .alertFirstButtonReturn else {
-                    return
+                if response == .alertFirstButtonReturn {
+                    proceed()
                 }
-                runUninstall(alert.suppressionButton?.state == .on)
             }
         } else if runFrontmostAlert(alert) == .alertFirstButtonReturn {
-            runUninstall(alert.suppressionButton?.state == .on)
+            proceed()
+        }
+    }
+
+    private func runUninstall(removeSavedSettings: Bool) {
+        let services = self.services
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try services.uninstall(removeSettings: removeSavedSettings) }
+            DispatchQueue.main.async {
+                guard let self else {
+                    return
+                }
+                self.refresh()
+
+                switch result {
+                case .failure(let error):
+                    // Something could not be undone. Keep the app: it is the tool for retrying.
+                    var lines: [String] = []
+                    if let failure = error as? UninstallFailure {
+                        lines += failure.completed.map { "Done: \($0)" }
+                        lines.append("Not done: \(failure.failedStep). \(failure.reason)")
+                    } else {
+                        lines.append(error.localizedDescription)
+                    }
+                    lines.append("AgentWake was not removed. Fix the problem above and choose Uninstall again.")
+                    self.presentAlert(title: "Uninstall stopped", message: lines.joined(separator: "\n"), style: .warning)
+
+                case .success(var summary):
+                    do {
+                        try LaunchAtLoginController.setEnabled(false)
+                        if !removeSavedSettings {
+                            try? services.settingsStore.setLaunchAtLogin(false)
+                        }
+                        summary.append("Launch at login turned off")
+                    } catch {
+                        summary.append("Launch at login could not be turned off: \(error.localizedDescription)")
+                    }
+                    self.moveAppToTrashAndQuit(cleanupSummary: summary)
+                }
+            }
         }
     }
 
     private func moveAppToTrashAndQuit(cleanupSummary: [String]) {
         guard let appBundleURL = currentAppBundleURL() else {
             presentAlert(
-                title: "Uninstall cleanup complete",
-                message: (cleanupSummary + ["App bundle: not running from a .app bundle, so nothing was moved to Trash."]).joined(separator: "\n")
+                title: "AgentWake's changes were removed",
+                message: (cleanupSummary + ["This copy is not running from an app bundle, so nothing was moved to Trash."]).joined(separator: "\n")
             )
             return
         }
@@ -1185,17 +1130,19 @@ private final class SettingsViewController: NSViewController {
 
                 if let error {
                     self.presentAlert(
-                        title: "Uninstall cleanup complete",
-                        message: (cleanupSummary + ["App bundle: could not move to Trash: \(error.localizedDescription)"]).joined(separator: "\n")
+                        title: "AgentWake's changes were removed",
+                        message: (cleanupSummary + ["The app could not be moved to Trash: \(error.localizedDescription)"]).joined(separator: "\n")
                     )
                     return
                 }
 
+                // Quit only once the summary has been read and dismissed.
                 self.presentAlert(
                     title: "AgentWake moved to Trash",
-                    message: (cleanupSummary + ["App bundle moved to Trash.", "AgentWake will quit now."]).joined(separator: "\n")
-                )
-                NSApp.terminate(nil)
+                    message: cleanupSummary.joined(separator: "\n")
+                ) {
+                    NSApp.terminate(nil)
+                }
             }
         }
     }

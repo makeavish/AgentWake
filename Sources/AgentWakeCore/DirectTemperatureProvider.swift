@@ -2,7 +2,7 @@ import AgentWakeTemperatureIOReport
 import Foundation
 
 public struct DirectTemperatureProviderStatus: Equatable, Sendable {
-    public var reading: BagModeTemperatureReading
+    public var reading: TemperatureReading
     public var source: String
     public var celsius: Double?
     public var sampleCount: Int
@@ -11,7 +11,7 @@ public struct DirectTemperatureProviderStatus: Equatable, Sendable {
     public var apiFailureCount: Int
 
     public init(
-        reading: BagModeTemperatureReading,
+        reading: TemperatureReading,
         source: String = "libIOReport ANS2/MSP",
         celsius: Double? = nil,
         sampleCount: Int = 0,
@@ -42,7 +42,7 @@ public struct DirectTemperatureProvider: Sendable {
         self.timeoutSeconds = timeoutSeconds
     }
 
-    public func currentReading(capturedAt: Date = Date()) -> BagModeTemperatureReading {
+    public func currentReading(capturedAt: Date = Date()) -> TemperatureReading {
         currentStatus(capturedAt: capturedAt).reading
     }
 
@@ -73,7 +73,7 @@ public struct DirectTemperatureProvider: Sendable {
                 status: Int(status),
                 celsius: celsius,
                 capturedAt: capturedAt,
-                coversClosedBagRisk: hasUsableSample
+                isScaleVerified: hasUsableSample && reading.sampleCount == reading.scaleVerifiedCount
             ),
             celsius: celsius,
             sampleCount: Int(reading.sampleCount),
@@ -88,18 +88,18 @@ public struct DirectTemperatureProvider: Sendable {
         status: Int,
         celsius: Double?,
         capturedAt: Date,
-        coversClosedBagRisk: Bool
-    ) -> BagModeTemperatureReading {
+        isScaleVerified: Bool
+    ) -> TemperatureReading {
         switch status {
         case AgentWakeIOReportTemperatureStatusOK:
             guard let celsius else {
                 return .parseFailed
             }
             return .sample(
-                BagModeTemperatureSample(
+                TemperatureSample(
                     celsius: celsius,
                     capturedAt: capturedAt,
-                    coversClosedBagRisk: coversClosedBagRisk
+                    isScaleVerified: isScaleVerified
                 )
             )
         case AgentWakeIOReportTemperatureStatusUnavailable:

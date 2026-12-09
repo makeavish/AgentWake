@@ -21,10 +21,6 @@ let package = Package(
             targets: ["AgentWakePowerValidation"]
         ),
         .executable(
-            name: "AgentWakeSafetyPolicyProof",
-            targets: ["AgentWakeSafetyPolicyProof"]
-        ),
-        .executable(
             name: "AgentWakeCLI",
             targets: ["AgentWakeCLI"]
         ),
@@ -59,11 +55,6 @@ let package = Package(
             name: "AgentWakePowerValidation",
             dependencies: ["AgentWakeCore"],
             path: "Checks/AgentWakePowerValidation"
-        ),
-        .executableTarget(
-            name: "AgentWakeSafetyPolicyProof",
-            dependencies: ["AgentWakeCore"],
-            path: "Checks/AgentWakeSafetyPolicyProof"
         ),
         .executableTarget(
             name: "AgentWakeCLI",

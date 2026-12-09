@@ -1,0 +1,387 @@
+import CryptoKit
+import Darwin
+import Foundation
+import ServiceManagement
+
+public enum AgentWakeHelperError: Error, Equatable, LocalizedError {
+    /// No helper is listening.
+    case notInstalled
+    /// A helper answered, but it is from an older AgentWake.
+    case outdated
+    case unavailable(String)
+    case refused(LidHelperRefusal, String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInstalled:
+            "The Lid-Closed Awake helper is not installed yet."
+        case .outdated:
+            "The installed helper is from an older AgentWake and needs to be updated."
+        case .unavailable(let message):
+            message
+        case .refused(_, let message):
+            message
+        }
+    }
+}
+
+/// How the app talks to the helper. A protocol so tests can stand in for it.
+public protocol LidHelperClient: Sendable {
+    func send(_ request: LidHelperRequest) throws -> LidHelperResponse
+}
+
+/// Talks to the helper over its Unix socket. Every call has a deadline, so a
+/// helper that stops answering cannot hang the app.
+public struct UnixLidHelperClient: LidHelperClient {
+    public let socketPath: String
+    public let timeoutSeconds: Int
+    public let maxResponseBytes: Int
+
+    public init(
+        socketPath: String = AgentWakeHelperConstants.socketPath,
+        timeoutSeconds: Int = 4,
+        maxResponseBytes: Int = 64 * 1024
+    ) {
+        self.socketPath = socketPath
+        self.timeoutSeconds = timeoutSeconds
+        self.maxResponseBytes = maxResponseBytes
+    }
+
+    public func send(_ request: LidHelperRequest) throws -> LidHelperResponse {
+        let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard descriptor >= 0 else {
+            throw AgentWakeHelperError.unavailable("Could not open a socket to the helper.")
+        }
+        defer {
+            Darwin.close(descriptor)
+        }
+        UnixSocketIO.configure(descriptor, timeoutSeconds: timeoutSeconds)
+
+        do {
+            try UnixSocketIO.withAddress(path: socketPath) { address, length in
+                guard Darwin.connect(descriptor, address, length) == 0 else {
+                    throw AgentWakeHelperError.notInstalled
+                }
+            }
+            try UnixSocketIO.write(try JSONEncoder().encode(request), to: descriptor)
+            Darwin.shutdown(descriptor, SHUT_WR)
+            let data = try UnixSocketIO.read(from: descriptor, maxBytes: maxResponseBytes)
+
+            guard let response = try? JSONDecoder().decode(LidHelperResponse.self, from: data),
+                  response.protocolVersion == AgentWakeHelperConstants.protocolVersion else {
+                // Helpers before protocol 2 answer in a different shape.
+                throw AgentWakeHelperError.outdated
+            }
+            if !response.ok, response.refusal == .wrongProtocol {
+                throw AgentWakeHelperError.outdated
+            }
+            return response
+        } catch let error as AgentWakeHelperError {
+            throw error
+        } catch {
+            throw AgentWakeHelperError.unavailable("The helper did not answer: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// Small blocking socket helpers shared by the app, CLI and helper.
+public enum UnixSocketIO {
+    public struct Failure: Error, LocalizedError {
+        public var message: String
+        public var errorDescription: String? { message }
+    }
+
+    /// Applies read and write deadlines and stops a closed peer from raising SIGPIPE.
+    public static func configure(_ descriptor: Int32, timeoutSeconds: Int) {
+        var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
+        let size = socklen_t(MemoryLayout<timeval>.size)
+        _ = setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, size)
+        _ = setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, size)
+        var on: Int32 = 1
+        _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    /// Reads until the peer closes its sending side.
+    public static func read(from descriptor: Int32, maxBytes: Int) throws -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            if count > 0 {
+                data.append(buffer, count: count)
+                guard data.count <= maxBytes else {
+                    throw Failure(message: "The message is too large.")
+                }
+                continue
+            }
+            if count == 0 {
+                break
+            }
+            if errno == EINTR {
+                continue
+            }
+            throw Failure(message: errno == EAGAIN ? "Timed out waiting for data." : String(cString: strerror(errno)))
+        }
+        guard !data.isEmpty else {
+            throw Failure(message: "The connection closed without sending anything.")
+        }
+        return data
+    }
+
+    public static func write(_ data: Data, to descriptor: Int32) throws {
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else {
+                return
+            }
+            var written = 0
+            while written < data.count {
+                let result = Darwin.write(descriptor, base.advanced(by: written), data.count - written)
+                if result > 0 {
+                    written += result
+                    continue
+                }
+                if result == -1, errno == EINTR {
+                    continue
+                }
+                throw Failure(message: errno == EAGAIN ? "Timed out sending data." : String(cString: strerror(errno)))
+            }
+        }
+    }
+
+    public static func withAddress<T>(
+        path: String,
+        _ body: (UnsafePointer<sockaddr>, socklen_t) throws -> T
+    ) throws -> T {
+        var address = sockaddr_un()
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+            throw Failure(message: "The socket path is too long: \(path)")
+        }
+
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { rawBuffer in
+            for (index, byte) in bytes.enumerated() {
+                rawBuffer[index] = byte
+            }
+            rawBuffer[bytes.count] = 0
+        }
+        let length = MemoryLayout<sockaddr_un>.offset(of: \.sun_path)! + bytes.count + 1
+        address.sun_len = UInt8(length)
+
+        return try withUnsafePointer(to: &address) { pointer in
+            try pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                try body($0, socklen_t(length))
+            }
+        }
+    }
+}
+
+public enum LidHelperInstallState: Equatable, Sendable {
+    case ready
+    case notInstalled
+    case outdated
+    case unreachable(String)
+}
+
+public protocol AgentWakePrivilegedHelperManaging: Sendable {
+    func installState() -> LidHelperInstallState
+    func statusMessage() -> String
+    /// Installs or updates the helper. Shows one administrator prompt.
+    func repair() throws -> String
+    /// Removes the helper. Shows one administrator prompt if one is installed.
+    func unregister() throws -> String
+}
+
+/// Installs, updates and removes the helper.
+///
+/// The helper runs as root, so where it runs from matters. It is copied to a
+/// root-owned location and launched from there; the copy inside the app bundle,
+/// which the user's own processes can overwrite, is never executed as root.
+///
+/// AgentWake is not signed with a Developer ID, so the helper cannot verify its
+/// caller by code signature. It accepts commands from one user ID, recorded at
+/// install time, and can do exactly one thing: turn lid sleep off for a bounded
+/// time and put it back.
+public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperManaging, @unchecked Sendable {
+    private let client: LidHelperClient
+    private let bundleURL: URL
+
+    public init(client: LidHelperClient = UnixLidHelperClient(), bundleURL: URL = Bundle.main.bundleURL) {
+        self.client = client
+        self.bundleURL = bundleURL
+    }
+
+    public func installState() -> LidHelperInstallState {
+        do {
+            _ = try client.send(LidHelperRequest(command: .status))
+            return .ready
+        } catch AgentWakeHelperError.notInstalled {
+            return .notInstalled
+        } catch AgentWakeHelperError.outdated {
+            return .outdated
+        } catch {
+            return .unreachable(error.localizedDescription)
+        }
+    }
+
+    public func statusMessage() -> String {
+        do {
+            let response = try client.send(LidHelperRequest(command: .status))
+            var lines = ["Helper: running (protocol \(response.protocolVersion))"]
+            if let sleepDisabled = response.sleepDisabled {
+                lines.append("SleepDisabled=\(sleepDisabled)")
+            }
+            lines.append(response.holding ? "Holding lid sleep off" : "Not holding")
+            if let reason = response.lastReleaseReason {
+                lines.append("Last release: \(reason.rawValue)")
+            }
+            return lines.joined(separator: "\n")
+        } catch {
+            return "Helper: \(error.localizedDescription)"
+        }
+    }
+
+    public func repair() throws -> String {
+        if installState() == .ready {
+            return statusMessage()
+        }
+
+        let bundledHelper = bundleURL.appendingPathComponent(AgentWakeHelperConstants.bundledHelperRelativePath)
+        guard let helperData = try? Data(contentsOf: bundledHelper) else {
+            throw AgentWakeHelperError.unavailable("This copy of AgentWake does not include the helper: \(bundledHelper.path)")
+        }
+        let expectedHash = SHA256.hash(data: helperData).map { String(format: "%02x", $0) }.joined()
+
+        // Versions before 0.4 registered the helper with Service Management,
+        // which runs it from inside the app bundle. Remove that registration.
+        if #available(macOS 13.0, *) {
+            try? SMAppService.daemon(plistName: AgentWakeHelperConstants.plistName).unregister()
+        }
+
+        try runAdministratorShellScript(
+            Self.installScript(
+                bundledHelperPath: bundledHelper.path,
+                expectedSHA256: expectedHash,
+                allowedUID: getuid()
+            )
+        )
+
+        // launchd needs a moment to start the helper and create its socket.
+        for _ in 0..<20 where installState() != .ready {
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        guard installState() == .ready else {
+            throw AgentWakeHelperError.unavailable("The helper was installed but is not answering yet. Try again in a moment.")
+        }
+        return statusMessage()
+    }
+
+    public func unregister() throws -> String {
+        if #available(macOS 13.0, *) {
+            try? SMAppService.daemon(plistName: AgentWakeHelperConstants.plistName).unregister()
+        }
+
+        let fileManager = FileManager.default
+        let installed = fileManager.fileExists(atPath: AgentWakeHelperConstants.installedHelperPath)
+            || fileManager.fileExists(atPath: AgentWakeHelperConstants.installedPlistPath)
+        guard installed || installState() != .notInstalled else {
+            return "Helper: not installed"
+        }
+
+        try runAdministratorShellScript(Self.uninstallScript())
+        return "Helper: removed"
+    }
+
+    // MARK: - Scripts run as root
+
+    /// Each line is one command. They are joined with `&&`, so any failure stops
+    /// the install before the next step.
+    static func installScript(bundledHelperPath: String, expectedSHA256: String, allowedUID: uid_t) -> [String] {
+        let label = AgentWakeHelperConstants.label
+        let helper = AgentWakeHelperConstants.installedHelperPath
+        let plist = AgentWakeHelperConstants.installedPlistPath
+        let staging = "\(helper).installing"
+        return [
+            "/bin/mkdir -p /Library/PrivilegedHelperTools",
+            // Copy first, then check the copy. The bundle is user-writable, so the
+            // file could change between the app reading it and root copying it.
+            "/bin/cp -f \(shellQuote(bundledHelperPath)) \(shellQuote(staging))",
+            "/usr/sbin/chown root:wheel \(shellQuote(staging))",
+            "/bin/chmod 755 \(shellQuote(staging))",
+            "/bin/test \"$(/usr/bin/shasum -a 256 \(shellQuote(staging)) | /usr/bin/cut -d ' ' -f 1)\" = \(shellQuote(expectedSHA256))",
+            "(/bin/launchctl bootout \(shellQuote("system/\(label)")) >/dev/null 2>&1 || /usr/bin/true)",
+            "/bin/mv -f \(shellQuote(staging)) \(shellQuote(helper))",
+            "/usr/bin/printf '%s' \(shellQuote(launchDaemonPlist(allowedUID: allowedUID))) > \(shellQuote(plist))",
+            "/usr/sbin/chown root:wheel \(shellQuote(plist))",
+            "/bin/chmod 644 \(shellQuote(plist))",
+            "/bin/launchctl bootstrap system \(shellQuote(plist))"
+        ]
+    }
+
+    static func uninstallScript() -> [String] {
+        let label = AgentWakeHelperConstants.label
+        let ledger = AgentWakeHelperConstants.ledgerPath
+        return [
+            // Stopping the helper makes it restore lid sleep on its way out.
+            "(/bin/launchctl bootout \(shellQuote("system/\(label)")) >/dev/null 2>&1 || /usr/bin/true)",
+            // If its record is still there, the restore did not happen. Do it here.
+            "(/bin/test ! -f \(shellQuote(ledger)) || /usr/bin/pmset disablesleep 0)",
+            "/bin/rm -f \(shellQuote(ledger)) \(shellQuote(AgentWakeHelperConstants.installedPlistPath)) \(shellQuote(AgentWakeHelperConstants.installedHelperPath)) \(shellQuote(AgentWakeHelperConstants.socketPath))"
+        ]
+    }
+
+    /// On one line, so it survives being passed through AppleScript and the shell.
+    static func launchDaemonPlist(allowedUID: uid_t) -> String {
+        [
+            #"<?xml version="1.0" encoding="UTF-8"?>"#,
+            #"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#,
+            #"<plist version="1.0"><dict>"#,
+            "<key>Label</key><string>\(AgentWakeHelperConstants.label)</string>",
+            "<key>ProgramArguments</key><array>",
+            "<string>\(AgentWakeHelperConstants.installedHelperPath)</string>",
+            "<string>--daemon</string><string>--allow-uid</string><string>\(allowedUID)</string>",
+            "</array>",
+            "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>",
+            "<key>StandardErrorPath</key><string>/var/log/agentwake-helper.log</string>",
+            "</dict></plist>"
+        ].joined()
+    }
+
+    private func runAdministratorShellScript(_ lines: [String]) throws {
+        let script = lines.joined(separator: " && ")
+        let appleScript = "do shell script \(appleScriptString(script)) with administrator privileges"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", appleScript]
+        let errorPipe = Pipe()
+        process.standardOutput = Pipe()
+        process.standardError = errorPipe
+
+        do {
+            try process.run()
+        } catch {
+            throw AgentWakeHelperError.unavailable(error.localizedDescription)
+        }
+        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0 else {
+            let detail = String(decoding: errorData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if detail.contains("-128") {
+                throw AgentWakeHelperError.unavailable("The administrator prompt was cancelled. Nothing was changed.")
+            }
+            throw AgentWakeHelperError.unavailable(detail.isEmpty ? "The administrator step failed." : detail)
+        }
+    }
+}
+
+private func shellQuote(_ value: String) -> String {
+    "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+private func appleScriptString(_ value: String) -> String {
+    "\"" + value
+        .replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "\"", with: "\\\"")
+    + "\""
+}

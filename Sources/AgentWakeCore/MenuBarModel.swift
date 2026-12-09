@@ -11,7 +11,6 @@ public enum MenuBarItemKind: Equatable, Sendable {
     case protectDetectedSessions
     case closedLidEnable
     case closedLidDisable
-    case closedLidTakeOwnership
     case integrationStatus(String)
     case repairIntegrations
     case settings
@@ -87,11 +86,8 @@ public enum MenuBarModel {
         currentState: AgentWakeState,
         sessionSummary: String? = nil,
         closedLidStatus: ClosedLidStatus? = nil,
-        closedLidModeDetail: String? = ClosedLidModeAvailability.currentStatus.settingsDetail,
+        closedLidActionInFlight: Bool = false,
         protectableDetectedSessionCount: Int = 0,
-        enableClosedLidModeEnabled: Bool = true,
-        disableClosedLidModeEnabled: Bool = false,
-        takeClosedLidOwnershipEnabled: Bool = false,
         isSleepProtectionPaused: Bool = false,
         isManualKeepMacActive: Bool = false,
         manualKeepMacActiveDetail: String? = nil,
@@ -120,7 +116,17 @@ public enum MenuBarModel {
             )
         }
 
-        _ = protectableDetectedSessionCount
+        if protectableDetectedSessionCount > 0, !isManualKeepMacActive {
+            let count = protectableDetectedSessionCount
+            items.append(
+                MenuBarItem(
+                    title: count == 1 ? "Keep Awake While This Session Is Open" : "Keep Awake While \(count) Sessions Are Open",
+                    detail: "For when you want the Mac awake even though no agent is working right now.",
+                    isEnabled: true,
+                    kind: .protectDetectedSessions
+                )
+            )
+        }
 
         items.append(
             MenuBarItem(
@@ -134,7 +140,9 @@ public enum MenuBarModel {
         items.append(
             MenuBarItem(
                 title: isSleepProtectionPaused ? "Resume Sleep Protection" : "Pause Sleep Protection",
-                detail: isSleepProtectionPaused ? "Allows AgentWake to keep the Mac awake again." : "Lets the Mac sleep until you resume.",
+                detail: isSleepProtectionPaused
+                    ? "Allows AgentWake to keep the Mac awake again."
+                    : "Lets the Mac sleep until you resume, with the lid open or closed.",
                 isEnabled: true,
                 kind: isSleepProtectionPaused ? .resumeProtection : .pauseProtection
             )
@@ -142,64 +150,62 @@ public enum MenuBarModel {
 
         items.append(separatorItem())
 
-        items.append(
-            MenuBarItem(
-                title: closedLidStatusTitle(closedLidStatus),
-                detail: closedLidStatusDetail(closedLidStatus) ?? closedLidModeDetail,
-                isEnabled: false,
-                kind: .diagnostic
+        if let closedLidStatus {
+            items.append(
+                MenuBarItem(
+                    title: closedLidStatusTitle(closedLidStatus),
+                    detail: closedLidActionInFlight ? "Working..." : closedLidStatusDetail(closedLidStatus),
+                    isEnabled: false,
+                    kind: .diagnostic
+                )
             )
-        )
 
-        if disableClosedLidModeEnabled {
-            items.append(
-                MenuBarItem(
-                    title: "Turn Off Lid-Closed Awake",
-                    detail: "Restores normal sleep now instead of waiting for current protection to end.",
-                    isEnabled: true,
-                    kind: .closedLidDisable
+            if closedLidStatus.isOn {
+                items.append(
+                    MenuBarItem(
+                        title: "Turn Off Lid-Closed Awake",
+                        detail: "Restores normal lid sleep now.",
+                        isEnabled: !closedLidActionInFlight,
+                        kind: .closedLidDisable
+                    )
                 )
-            )
-        } else if takeClosedLidOwnershipEnabled {
-            items.append(
-                MenuBarItem(
-                    title: "Take Ownership...",
-                    detail: "Use only if you want AgentWake to restore the current disabled-lid-sleep setting.",
-                    isEnabled: true,
-                    kind: .closedLidTakeOwnership
+            }
+            if !closedLidStatus.isOn || closedLidStatus == .needsHelper {
+                items.append(
+                    MenuBarItem(
+                        title: closedLidStatus == .needsHelper ? "Install Lid-Closed Awake Helper..." : "Turn On Lid-Closed Awake",
+                        detail: closedLidStatus == .needsHelper
+                            ? "macOS asks for an administrator password once."
+                            : "Stays awake with the lid closed while an agent is working, then sleeps when the work is done.",
+                        isEnabled: !closedLidActionInFlight && closedLidStatus != .heldByOther,
+                        kind: .closedLidEnable
+                    )
                 )
-            )
-        } else if enableClosedLidModeEnabled {
-            items.append(
-                MenuBarItem(
-                    title: "Turn On Lid-Closed Awake",
-                    detail: "Keeps lid-close sleep disabled only while AgentWake is keeping this Mac awake.",
-                    isEnabled: true,
-                    kind: .closedLidEnable
-                )
-            )
+            }
         }
 
-        let integrationIssues = integrationStatuses.filter { $0.status != .installed }
-        if !integrationIssues.isEmpty {
+        let integrationNotes = integrationStatuses.filter { snapshot in
+            snapshot.status != .installed || snapshot.delivery == .awaitingFirstEvent
+        }
+        if !integrationNotes.isEmpty {
             items.append(separatorItem())
-            items += integrationIssues.map { snapshot in
-                let title = "\(snapshot.displayName): \(snapshot.status.displayTitle)"
-                let detail = snapshot.failureReason ?? snapshot.settingsFile
-                return MenuBarItem(
-                    title: title,
-                    detail: detail,
+            items += integrationNotes.map { snapshot in
+                MenuBarItem(
+                    title: "\(snapshot.displayName): \(snapshot.status == .installed ? "waiting for first event" : snapshot.status.displayTitle)",
+                    detail: snapshot.summary,
                     isEnabled: false,
                     kind: .integrationStatus(snapshot.agentID)
                 )
             }
-            items.append(
-                MenuBarItem(
-                    title: "Reinstall agent hooks",
-                    isEnabled: true,
-                    kind: .repairIntegrations
+            if integrationNotes.contains(where: { $0.status != .installed }) {
+                items.append(
+                    MenuBarItem(
+                        title: "Reinstall agent hooks",
+                        isEnabled: true,
+                        kind: .repairIntegrations
+                    )
                 )
-            )
+            }
         }
 
         items += [
@@ -228,28 +234,29 @@ public enum MenuBarModel {
         switch currentState {
         case .idle:
             return MenuBarStatusIcon(
-                baseSystemImageName: closedLidStatus == .enabledByOther ? "moon" : "moon.fill",
-                tint: closedLidStatus == .enabledByOther ? .unknown : .secondary,
+                baseSystemImageName: closedLidStatus == .heldByOther ? "moon" : "moon.fill",
+                tint: closedLidStatus == .heldByOther ? .unknown : .secondary,
                 accessibilityDescription: "Idle"
             )
         case .active:
+            let lidAwake = closedLidStatus == .active
             return MenuBarStatusIcon(
                 baseSystemImageName: "bolt.fill",
-                overlaySystemImageName: closedLidStatus == .enabledByAgentWake ? "lock.fill" : nil,
+                overlaySystemImageName: lidAwake ? "lock.fill" : nil,
                 tint: .accent,
-                accessibilityDescription: closedLidStatus == .enabledByAgentWake ? "Keeping Mac awake with Lid-Closed Awake on" : "Keeping Mac awake"
-            )
-        case .bagMode:
-            return MenuBarStatusIcon(
-                baseSystemImageName: "moon",
-                tint: .unknown,
-                accessibilityDescription: ClosedLidModeAvailability.unavailableTitle
+                accessibilityDescription: lidAwake ? "Keeping Mac awake, including with the lid closed" : "Keeping Mac awake"
             )
         case .paused:
             return MenuBarStatusIcon(
+                baseSystemImageName: "pause.circle.fill",
+                tint: .warning,
+                accessibilityDescription: "Sleep protection paused"
+            )
+        case .failed:
+            return MenuBarStatusIcon(
                 baseSystemImageName: "exclamationmark.triangle.fill",
                 tint: .warning,
-                accessibilityDescription: "Sleep protection paused or safety cutoff active"
+                accessibilityDescription: "Could not keep the Mac awake"
             )
         }
     }
@@ -272,35 +279,41 @@ public enum MenuBarModel {
         return currentState.menuTitle
     }
 
-    private static func closedLidStatusTitle(_ status: ClosedLidStatus?) -> String {
-        guard let status else {
-            return ClosedLidModeAvailability.unavailableTitle
-        }
-
+    private static func closedLidStatusTitle(_ status: ClosedLidStatus) -> String {
         switch status {
         case .off:
-            return "Lid-Closed Awake: Off"
-        case .enabledByAgentWake:
-            return "Lid-Closed Awake: On"
-        case .ownershipPending:
-            return "Lid-Closed Awake: Finishing Setup"
-        case .enabledByOther:
-            return "Lid-closed sleep is disabled by another tool"
+            "Lid-Closed Awake: Off"
+        case .armedIdle:
+            "Lid-Closed Awake: On"
+        case .active:
+            "Lid-Closed Awake: On, lid can be closed"
+        case .heldByOther:
+            "Lid sleep is disabled by another tool"
+        case .needsHelper:
+            "Lid-Closed Awake: Needs its helper"
+        case .cutoff:
+            "Lid-Closed Awake turned itself off"
         case .unknown:
-            return "Lid-Closed Awake: Unknown"
+            "Lid-Closed Awake: Unknown"
         }
     }
 
-    private static func closedLidStatusDetail(_ status: ClosedLidStatus?) -> String? {
+    private static func closedLidStatusDetail(_ status: ClosedLidStatus) -> String? {
         switch status {
-        case .enabledByAgentWake:
-            return "Turns off when current sleep protection ends."
-        case .enabledByOther:
-            return "AgentWake left it alone so it can be restored cleanly when you turn that tool off."
+        case .off:
+            nil
+        case .armedIdle:
+            "No agent is working, so the Mac sleeps normally when you close the lid."
+        case .active:
+            "An agent is working. Lid sleep returns about two minutes after it finishes."
+        case .heldByOther:
+            "AgentWake left it alone. Turn that tool off before using Lid-Closed Awake."
+        case .needsHelper:
+            "The helper is missing or from an older version, so closing the lid still sleeps the Mac."
+        case .cutoff(let reason):
+            "Because \(reason.explanation). Turn it on again when you are ready."
         case .unknown(let reason):
-            return reason
-        case .off, .ownershipPending, .none:
-            return nil
+            reason
         }
     }
 

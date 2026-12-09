@@ -142,7 +142,7 @@ public enum IntegrationManagerError: Error, Equatable, LocalizedError {
     }
 }
 
-public final class IntegrationManager: StubLifecycleComponent {
+public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendable {
     private let settingsStore: SettingsStore?
     private let logStore: LogStore?
     private let fileManager: FileManager

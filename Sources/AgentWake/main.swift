@@ -11,8 +11,13 @@ if CommandLine.arguments.contains("--smoke-test") {
         try? FileManager.default.removeItem(at: smokeDirectory)
     }
 
+    // The smoke test must not reach a real helper or the user's real settings.
     let app = MenuBarApp(
         services: AgentWakeServices(
+            lidHelperClient: DisconnectedLidHelperClient(),
+            lidSafetyInputProvider: { _ in
+                LidSafetyInput(isOnBattery: nil, batteryPercent: nil, thermalPressure: nil, temperature: .unavailable)
+            },
             paths: AgentWakePaths(applicationSupportDirectory: smokeDirectory)
         )
     )
@@ -20,6 +25,13 @@ if CommandLine.arguments.contains("--smoke-test") {
     app.stop()
     print("AgentWake launch smoke passed")
 } else {
+    // A second copy would take over the control socket and run its own safety checks.
+    let instanceLock = InstanceLock()
+    guard instanceLock.acquire(at: AgentWakePaths.defaultPaths().instanceLockURL) else {
+        FileHandle.standardError.write(Data("AgentWake is already running.\n".utf8))
+        exit(0)
+    }
+
     let delegate = AppDelegate()
     application.delegate = delegate
     application.run()

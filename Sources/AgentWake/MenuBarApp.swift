@@ -12,8 +12,6 @@ final class MenuBarApp: NSObject {
     private let settingsWindowController: SettingsWindowController
     private var currentState: AgentWakeState
     private var refreshTimer: Timer?
-    private var closedLidStatus = ClosedLidStatus.unknown(reason: "Use Refresh Status to check Lid-Closed Awake.")
-    private var closedLidModeStatusDetail = "Use Refresh Status to check Closed-Lid Mode."
     private var closedLidModeActionInFlight = false
 
     init(
@@ -32,8 +30,13 @@ final class MenuBarApp: NSObject {
 
     func start() {
         services.startAll()
+        // Redraw as soon as the lid status changes instead of at the next timer tick.
+        services.closedLidSafetyMonitor.onChange = { [weak self] in
+            DispatchQueue.main.async {
+                self?.refreshState()
+            }
+        }
         refreshState()
-        refreshClosedLidModeStatusAsync()
         DispatchQueue.main.async { [weak self] in
             self?.presentOnboardingIfNeeded()
         }
@@ -67,7 +70,11 @@ final class MenuBarApp: NSObject {
     }
 
     private func derivedState() -> AgentWakeState {
-        AgentWakeState.derived(from: services.agentMonitor.aggregateHoldState)
+        let assertions = services.assertionManager.snapshot
+        // "Not held yet" right after a turn starts is normal. Only a recorded
+        // error means the system refused.
+        let held = assertions.isHolding || assertions.lastErrorDescription == nil
+        return AgentWakeState.derived(from: services.agentMonitor.aggregateHoldState, assertionHeld: held)
     }
 
     private func renderMenu() {
@@ -75,12 +82,9 @@ final class MenuBarApp: NSObject {
         let snapshot = MenuBarModel.snapshot(
             currentState: currentState,
             sessionSummary: services.agentMonitor.sessionSummaryMessage(),
-            closedLidStatus: closedLidStatus,
-            closedLidModeDetail: closedLidModeMenuDetail(for: holdState),
+            closedLidStatus: services.closedLidModeController.status(),
+            closedLidActionInFlight: closedLidModeActionInFlight,
             protectableDetectedSessionCount: services.agentMonitor.protectableDetectedSessionCount,
-            enableClosedLidModeEnabled: canEnableClosedLidMode,
-            disableClosedLidModeEnabled: canDisableClosedLidMode,
-            takeClosedLidOwnershipEnabled: canTakeClosedLidOwnership,
             isSleepProtectionPaused: isSleepProtectionPaused,
             isManualKeepMacActive: holdState.isManuallyKeepingAwake,
             manualKeepMacActiveDetail: manualKeepMacActiveDetail(for: holdState),
@@ -136,27 +140,6 @@ final class MenuBarApp: NSObject {
         }
     }
 
-    private var canEnableClosedLidMode: Bool {
-        !closedLidModeActionInFlight &&
-            (closedLidStatus == .off || isUnknownClosedLidStatus) &&
-            services.agentMonitor.aggregateHoldState.shouldHold
-    }
-
-    private var canDisableClosedLidMode: Bool {
-        !closedLidModeActionInFlight && closedLidStatus == .enabledByAgentWake
-    }
-
-    private var canTakeClosedLidOwnership: Bool {
-        !closedLidModeActionInFlight && closedLidStatus == .enabledByOther
-    }
-
-    private var isUnknownClosedLidStatus: Bool {
-        if case .unknown = closedLidStatus {
-            return true
-        }
-        return false
-    }
-
     private var isSleepProtectionPaused: Bool {
         services.agentMonitor.aggregateHoldState.isPaused
     }
@@ -187,8 +170,6 @@ final class MenuBarApp: NSObject {
                 menu.addItem(actionMenuItem(for: item, action: #selector(enableClosedLidMode)))
             case .closedLidDisable:
                 menu.addItem(actionMenuItem(for: item, action: #selector(disableClosedLidMode)))
-            case .closedLidTakeOwnership:
-                menu.addItem(actionMenuItem(for: item, action: #selector(takeClosedLidOwnership)))
             case .repairIntegrations:
                 menu.addItem(actionMenuItem(for: item, action: #selector(repairIntegrations)))
             case .settings:
@@ -212,6 +193,7 @@ final class MenuBarApp: NSObject {
         let menuItem = NSMenuItem(title: item.title, action: action, keyEquivalent: "")
         menuItem.target = self
         menuItem.isEnabled = item.isEnabled
+        menuItem.toolTip = item.detail
         return menuItem
     }
 
@@ -230,7 +212,7 @@ final class MenuBarApp: NSObject {
     @objc private func refreshStatusNow() {
         services.agentMonitor.poll()
         services.assertionManager.reconcile()
-        refreshClosedLidModeStatusAsync()
+        services.closedLidSafetyMonitor.evaluateSoon()
         refreshState()
         settingsWindowController.refresh()
     }
@@ -304,6 +286,7 @@ final class MenuBarApp: NSObject {
             try services.settingsStore.keepMacAwake(until: expiresAt)
             services.agentMonitor.poll()
             services.assertionManager.reconcile()
+            services.closedLidSafetyMonitor.evaluateSoon()
             refreshState()
             settingsWindowController.refresh()
         } catch {
@@ -316,6 +299,7 @@ final class MenuBarApp: NSObject {
             try services.settingsStore.stopKeepingMacAwake()
             services.agentMonitor.poll()
             services.assertionManager.reconcile()
+            services.closedLidSafetyMonitor.evaluateSoon()
             refreshState()
             settingsWindowController.refresh()
         } catch {
@@ -328,6 +312,7 @@ final class MenuBarApp: NSObject {
             try services.settingsStore.pauseSleepProtection(until: expiresAt)
             services.agentMonitor.poll()
             services.assertionManager.reconcile()
+            services.closedLidSafetyMonitor.evaluateSoon()
             refreshState()
             settingsWindowController.refresh()
         } catch {
@@ -374,14 +359,6 @@ final class MenuBarApp: NSObject {
         return "Manual Mac-active hold ends in \(relativeDuration(until: expiresAt, from: Date()))."
     }
 
-    private func closedLidModeMenuDetail(for holdState: AgentAggregateHoldState) -> String {
-        if (closedLidStatus == .off || isUnknownClosedLidStatus), !holdState.shouldHold {
-            return "Start or protect a session, or use Keep Mac Active first."
-        }
-
-        return closedLidModeStatusDetail
-    }
-
     private func relativeDuration(until date: Date, from now: Date) -> String {
         let seconds = max(0, Int(date.timeIntervalSince(now)))
         if seconds < 60 {
@@ -405,8 +382,10 @@ final class MenuBarApp: NSObject {
     @objc private func resumeSleepProtection() {
         do {
             try services.settingsStore.resumeSleepProtection()
+            services.agentMonitor.clearPauseAll()
             services.agentMonitor.poll()
             services.assertionManager.reconcile()
+            services.closedLidSafetyMonitor.evaluateSoon()
             refreshState()
             settingsWindowController.refresh()
         } catch {
@@ -415,15 +394,11 @@ final class MenuBarApp: NSObject {
     }
 
     @objc private func enableClosedLidMode() {
-        guard !closedLidModeActionInFlight else {
-            return
-        }
-        let controller = services.closedLidModeController
-        guard confirmClosedLidEnable(currentValue: currentDisablesleepText(controller)) else {
+        guard !closedLidModeActionInFlight, confirmClosedLidEnable() else {
             return
         }
         let services = self.services
-        runClosedLidAction {
+        runClosedLidAction(failureTitle: "Could not turn on Lid-Closed Awake") {
             try services.enableClosedLidMode()
         }
     }
@@ -432,28 +407,16 @@ final class MenuBarApp: NSObject {
         guard !closedLidModeActionInFlight else {
             return
         }
-        let controller = services.closedLidModeController
-        runClosedLidAction {
-            try controller.disable()
+        let services = self.services
+        runClosedLidAction(failureTitle: "Lid sleep may still be disabled") {
+            try services.disableClosedLidMode()
         }
     }
 
-    @objc private func takeClosedLidOwnership() {
-        guard !closedLidModeActionInFlight else {
-            return
-        }
-        guard confirmClosedLidOwnershipTakeover() else {
-            return
-        }
-        let controller = services.closedLidModeController
-        runClosedLidAction {
-            try controller.takeOwnership()
-        }
-    }
-
-    private func runClosedLidAction(action: @escaping @Sendable () throws -> String) {
+    /// Runs a lid-mode change off the main thread. It can wait on an
+    /// administrator prompt, and the menu must stay usable meanwhile.
+    private func runClosedLidAction(failureTitle: String, action: @escaping @Sendable () throws -> String) {
         closedLidModeActionInFlight = true
-        closedLidModeStatusDetail = "Closed-Lid Mode change is waiting for helper approval."
         refreshState()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -463,93 +426,30 @@ final class MenuBarApp: NSObject {
                     return
                 }
 
-                switch result {
-                case .success(let message):
-                    self.closedLidStatus = self.services.closedLidModeController.status()
-                    self.closedLidModeStatusDetail = message
-                    self.closedLidModeActionInFlight = false
-                    self.refreshState()
-                case .failure(let error):
-                    self.closedLidStatus = .unknown(reason: error.localizedDescription)
-                    self.closedLidModeStatusDetail = error.localizedDescription
-                    self.closedLidModeActionInFlight = false
-                    self.refreshClosedLidModeStatusAsync()
-                    self.refreshState()
-                    self.presentMessage(title: "Closed-Lid Mode failed", message: error.localizedDescription, style: .warning)
+                self.closedLidModeActionInFlight = false
+                self.refreshState()
+                self.settingsWindowController.refresh()
+                if case .failure(let error) = result {
+                    self.presentMessage(title: failureTitle, message: error.localizedDescription, style: .warning)
                 }
             }
         }
     }
 
-    private func currentDisablesleepText(_ controller: ClosedLidModeController) -> String {
-        do {
-            return String(try controller.currentDisablesleepValue())
-        } catch {
-            return "unknown"
-        }
-    }
-
-    private func confirmClosedLidOwnershipTakeover() -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Let AgentWake manage this setting?"
-        alert.informativeText = """
-        Lid-closed sleep is already disabled by another tool or a previous pmset command.
-
-        AgentWake will record this as AgentWake-owned and restore disablesleep=0 when you turn Lid-Closed Awake off.
-        """
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Take Ownership")
-        alert.addButton(withTitle: "Cancel")
-        let response = runFrontmostAlert(alert)
-        NSApp.setActivationPolicy(.accessory)
-        return response == .alertFirstButtonReturn
-    }
-
-    private func confirmClosedLidEnable(currentValue: String) -> Bool {
+    private func confirmClosedLidEnable() -> Bool {
         let alert = NSAlert()
         alert.messageText = "Turn On Lid-Closed Awake?"
-        alert.informativeText = closedLidEnableConfirmationText(currentValue: currentValue)
+        alert.informativeText = ClosedLidUserFacingCopy.enableConfirmation(
+            settings: services.settingsStore.settings.safety,
+            helperInstalled: services.closedLidModeController.status() != .needsHelper
+                && services.privilegedHelperManager.installState() == .ready
+        )
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Turn On")
         alert.addButton(withTitle: "Cancel")
         let response = runFrontmostAlert(alert)
         NSApp.setActivationPolicy(.accessory)
         return response == .alertFirstButtonReturn
-    }
-
-    private func closedLidEnableConfirmationText(currentValue: String) -> String {
-        var message = """
-        AgentWake will use its installed helper to disable lid sleep now, then restore normal sleep when current protection ends. If the helper still needs approval, macOS will ask once in System Settings.
-
-        Current value: \(currentValue)
-        """
-
-        if PowerSourceReader.current() == .battery {
-            message += "\n\n\(ClosedLidUserFacingCopy.safetyNotice(settings: services.settingsStore.settings.safety))"
-        }
-
-        return message
-    }
-
-    private func refreshClosedLidModeStatusAsync() {
-        guard !closedLidModeActionInFlight else {
-            return
-        }
-
-        let controller = services.closedLidModeController
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let status = controller.status()
-            let message = controller.statusMessage()
-            DispatchQueue.main.async {
-                guard let self, !self.closedLidModeActionInFlight else {
-                    return
-                }
-
-                self.closedLidStatus = status
-                self.closedLidModeStatusDetail = message
-                self.refreshState()
-            }
-        }
     }
 
     private func repairAgentIntegrations() -> [String] {
