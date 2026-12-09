@@ -28,6 +28,9 @@ is done.
 
 Other agents are not supported yet.
 
+The Codex side is built from Codex's hook documentation and has not yet been run
+against a live Codex session with approved hooks. The Claude Code side has.
+
 ## How it decides
 
 A turn is a lease. It opens when you submit a prompt and closes only on a real
