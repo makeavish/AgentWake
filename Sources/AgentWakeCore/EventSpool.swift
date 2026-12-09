@@ -143,7 +143,17 @@ public final class ProcessExitWatcher {
         }
 
         var alreadyGone: [ProcessRef] = []
-        for process in processes where sources[process] == nil {
+
+        // The kernel notification is the fast path. Checking again here covers a
+        // notification that never arrives, and a PID that now belongs to a
+        // different process.
+        for (process, source) in sources where !inspector.isAlive(process) {
+            source.cancel()
+            sources[process] = nil
+            alreadyGone.append(process)
+        }
+
+        for process in processes where sources[process] == nil && !alreadyGone.contains(process) {
             guard inspector.isAlive(process) else {
                 alreadyGone.append(process)
                 continue

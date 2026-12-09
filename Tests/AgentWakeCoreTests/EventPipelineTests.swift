@@ -53,7 +53,9 @@ struct EventPipelineTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let spool = EventSpool(directory: directory)
         let inspector = FakeInspector()
-        let agent = ProcessRef(pid: 500, startTime: Date(timeIntervalSince1970: 1000))
+        // This test process stands in for the agent, so the PID is real and
+        // stays alive; only the inspector's view of it changes.
+        let agent = ProcessRef(pid: ProcessInfo.processInfo.processIdentifier, startTime: Date(timeIntervalSince1970: 1000))
         inspector.setAlive([agent])
         let clock = Clock(Date(timeIntervalSince1970: 2000))
         let monitor = AgentMonitor(
@@ -109,12 +111,12 @@ struct EventPipelineTests {
 
     @Test func monitorOffersToHoldOpenAgentsThatAreNotWorking() throws {
         let inspector = FakeInspector()
-        let idle = ProcessRef(pid: 77, startTime: Date(timeIntervalSince1970: 10))
+        let idle = ProcessRef(pid: ProcessInfo.processInfo.processIdentifier, startTime: Date(timeIntervalSince1970: 10))
         inspector.setAlive([idle])
         let clock = Clock(Date(timeIntervalSince1970: 2000))
         let monitor = AgentMonitor(
             snapshotProvider: FixedSnapshots([
-                ProcessSnapshot(pid: 77, parentPID: 1, processName: "claude", executablePath: "/opt/bin/claude", processStartTime: idle.startTime)
+                ProcessSnapshot(pid: idle.pid, parentPID: 1, processName: "claude", executablePath: "/opt/bin/claude", processStartTime: idle.startTime)
             ]),
             inspector: inspector,
             now: { clock.now }
