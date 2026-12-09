@@ -920,7 +920,7 @@ private final class SettingsViewController: NSViewController {
         alert.informativeText = ClosedLidUserFacingCopy.enableConfirmation(
             settings: services.settingsStore.settings.safety,
             helperInstalled: services.closedLidModeController.status() != .needsHelper
-                && services.privilegedHelperManager.installState() == .ready
+                && AgentWakePrivilegedHelperManager.isInstalledOnDisk
         )
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Turn On")

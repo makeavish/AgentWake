@@ -230,21 +230,38 @@ public final class LeaseEngine {
                 reason = .finished
             }
 
-            if event.integrationSessionId?.isEmpty == false,
-               let index = sessionIndex(agent: event.agent, sessionID: sessionID) {
-                // A session runs one turn at a time, so its end signal closes
-                // whatever that session has open.
-                noteEvent(event, at: index, now: now)
-                closeTurn(turnID, at: index, reason: reason, now: now, wholeSession: true)
-                if event.event == .turnFinished {
-                    applyBackgroundReport(event, at: index, now: now)
-                }
-            } else if let turnID, let index = sessionIndex(agent: event.agent, holdingTurn: turnID) {
-                // A completion that names only a turn (legacy Codex notify)
-                // closes that turn and nothing else.
-                sessions[index].lastEventAt = now
-                sessions[index].lastEventKind = event.event
-                closeTurn(turnID, at: index, reason: reason, now: now, wholeSession: false)
+            // Find the session by its id, or failing that by the turn it names
+            // (Codex's legacy notify reports only a turn).
+            let index: Int?
+            if event.integrationSessionId?.isEmpty == false {
+                index = sessionIndex(agent: event.agent, sessionID: sessionID)
+            } else {
+                index = turnID.flatMap { sessionIndex(agent: event.agent, holdingTurn: $0) }
+            }
+            guard let index else {
+                return
+            }
+
+            if let turnID, sessions[index].closedTurnIDs.contains(turnID) {
+                // This turn already ended. Hooks run in the background and can
+                // arrive out of order or more than once; a late or repeated end
+                // event must not touch whatever turn is running now.
+                return
+            }
+
+            sessions[index].lastEventAt = now
+            sessions[index].lastEventKind = event.event
+            if event.integrationSessionId?.isEmpty == false {
+                adoptAncestry(from: event, at: index)
+            }
+            closeTurn(turnID, at: index, reason: reason, now: now)
+
+            if event.event == .turnFinished {
+                applyBackgroundReport(event, at: index, now: now)
+            } else {
+                // An interrupt or failure stops the agent's own helpers too.
+                sessions[index].subagents = [:]
+                sessions[index].background = nil
             }
 
         case .sessionIdle:
@@ -711,22 +728,16 @@ public final class LeaseEngine {
         return nil
     }
 
-    private func closeTurn(
-        _ turnID: String?,
-        at index: Int,
-        reason: LeaseCloseReason,
-        now: Date,
-        wholeSession: Bool
-    ) {
+    /// An end event that names a turn closes that turn, plus the unnamed turn
+    /// if one was opened before its id was known. An end event with no turn id
+    /// closes everything the session has open.
+    private func closeTurn(_ turnID: String?, at index: Int, reason: LeaseCloseReason, now: Date) {
+        let keys: [String]
         if let turnID {
             rememberClosed(turnID, at: index)
-        }
-
-        let keys: [String]
-        if wholeSession || turnID == nil {
-            keys = Array(sessions[index].turns.keys)
+            keys = [turnID, Self.implicitTurnID]
         } else {
-            keys = sessions[index].turns.keys.filter { $0 == turnID }
+            keys = Array(sessions[index].turns.keys)
         }
         for key in keys {
             closeTurnKey(key, at: index, reason: reason, now: now)

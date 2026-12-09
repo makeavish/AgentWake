@@ -290,12 +290,12 @@ public final class AgentWakeServices: @unchecked Sendable {
         helperManager: any AgentWakePrivilegedHelperManaging,
         safetyMonitor: ClosedLidSafetyMonitor
     ) throws -> String {
-        do {
-            _ = try controller.arm()
-        } catch ClosedLidModeError.helperNeeded {
+        // Install the helper if it is missing, and replace it if it is not the
+        // build this app ships.
+        if helperManager.installState() != .ready {
             _ = try helperManager.repair()
-            _ = try controller.arm()
         }
+        _ = try controller.arm()
         // Take effect now if something is already working, and report the real outcome.
         safetyMonitor.evaluateNow()
         return controller.statusMessage()

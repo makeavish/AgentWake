@@ -141,6 +141,50 @@ struct LeaseEngineTests {
         #expect(holds(engine, 8))
     }
 
+    @Test func endEventsArrivingLateOrTwiceDoNotTouchTheCurrentTurn() {
+        // Hooks run in the background, so a Stop can land after the next prompt,
+        // and some setups deliver each completion several times.
+        let late = LeaseEngine()
+        late.apply(event(.turnStarted, turn: "A"), at: at(0))
+        late.apply(event(.turnStarted, turn: "B"), at: at(1))
+        late.apply(event(.turnFinished, turn: "A"), at: at(2))
+        #expect(holds(late, 3), "B is running; A's late Stop is not about B")
+        late.apply(event(.toolStarted, turn: "B"), at: at(4))
+        #expect(holds(late, 5))
+        late.apply(event(.turnFinished, turn: "B"), at: at(6))
+        #expect(!holds(late, 7))
+
+        let repeated = LeaseEngine()
+        repeated.apply(event(.turnStarted, turn: "A"), at: at(0))
+        repeated.apply(event(.turnFinished, turn: "A"), at: at(1))
+        repeated.apply(event(.turnStarted, turn: "B"), at: at(2))
+        for offset in 0..<4 {
+            repeated.apply(event(.turnFinished, turn: "A"), at: at(3 + Double(offset)))
+        }
+        #expect(holds(repeated, 8), "four repeats of A's completion leave B alone")
+
+        // An end event for a turn never seen does not close a different open turn.
+        let unknown = LeaseEngine()
+        unknown.apply(event(.turnStarted, turn: "B"), at: at(0))
+        unknown.apply(event(.turnFinished, turn: "never-seen"), at: at(1))
+        #expect(holds(unknown, 2))
+    }
+
+    @Test func anEndEventWithoutATurnIdClosesTheSessionsOpenTurn() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, turn: "A"), at: at(0))
+        engine.apply(event(.turnFinished, turn: nil), at: at(1))
+        #expect(!holds(engine, 2))
+    }
+
+    @Test func anInterruptAlsoEndsSubagentsAndBackgroundWork() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, agent: .codexCLI, turn: "A"), at: at(0))
+        engine.apply(event(.subagentStarted, agent: .codexCLI, turn: "A", subagent: "worker"), at: at(1))
+        engine.apply(event(.turnInterrupted, agent: .codexCLI, turn: "A"), at: at(2))
+        #expect(!holds(engine, 3))
+    }
+
     @Test func aLateToolEventCannotReopenAFinishedTurn() {
         let engine = LeaseEngine()
         engine.apply(event(.turnStarted), at: at(0))

@@ -78,7 +78,8 @@ private func runDaemon(allowedUID: UInt32?) -> Never {
     let core = LidHelperCore(
         backend: PmsetPowerBackend(),
         ledgerStore: FileLidHelperLedgerStore(),
-        allowedUID: allowedUID
+        allowedUID: allowedUID,
+        buildIdentity: Bundle.main.executableURL.flatMap(AgentWakePrivilegedHelperManager.sha256(of:))
     )
 
     // A record left by a previous run means lid sleep may still be disabled.

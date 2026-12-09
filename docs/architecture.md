@@ -44,13 +44,15 @@ A turn is a lease, keyed by agent, session and turn. Claude Code supplies
 | Prompt submitted | Opens a lease. Closes any turn in the same session that never got its end signal |
 | Tool start or finish, model request | Refreshes the lease. Opens one if the turn has not been seen, which is how a turn already running at launch is picked up |
 | Permission prompt | Marks the turn as waiting. It holds for 15 minutes, then stops holding until work resumes |
-| Stop, failure, interrupt | Closes the session's turn |
+| Stop, failure, interrupt | Closes the turn it names, or everything the session has open if it names none. Ignored if that turn already ended |
 | Idle notification, session end | Closes everything the session has open |
 | Subagent start and stop | Hold while a subagent runs, including after its parent's turn ends |
 | Agent process exits | Closes everything for that process, immediately |
 
 A turn that has closed is remembered and never reopens, so a tool event that
-arrives after `Stop` cannot bring the hold back. Because holds are keyed by
+arrives after `Stop` cannot bring the hold back. Hooks run in the background and
+can arrive out of order or more than once, so an end event for a turn that
+already ended is ignored instead of being applied to whatever is running now. Because holds are keyed by
 session, one session's `Stop` cannot release another's, even in the same process.
 
 Claude Code's `Stop` reports the background tasks still running. Background
@@ -133,6 +135,8 @@ lifetime every 10 seconds while something is working. The helper:
   setting alone
 - after a time-limit release, refuses further holds until an explicit `release`,
   which the app sends only when the user turns the mode off or on
+- reports the SHA-256 of its own executable, so the app can tell when the
+  installed helper is not the build it ships and replace it
 
 If the app crashes with the lid shut, lid sleep returns within 90 seconds.
 
@@ -160,7 +164,10 @@ The temperature sensor is advisory. On the Mac this was developed on, none of
 its four channels reported a verifiable unit, so its reading is displayed and
 never acted on. A missing or failed reading never turns lid mode off.
 
-After an app-side cutoff, the switch turns off and stays off.
+After a cutoff, the switch turns off and stays off until the user turns it on
+again. The limits are checked only while lid mode is in effect, meaning
+something is working or the helper is holding. A switch that is on and waiting
+is not turned off because the battery ran low during ordinary use.
 
 ### Trust without a Developer ID
 

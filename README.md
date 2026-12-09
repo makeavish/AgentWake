@@ -84,7 +84,9 @@ cutoff applies only on Macs where the sensor's units can be verified. Copy
 Diagnostic Info in Settings shows whether yours can; where it cannot, the
 reading is shown for information and never turns the mode off.
 
-After any cutoff, Lid-Closed Awake stays off until you turn it on again.
+After any cutoff, Lid-Closed Awake stays off until you turn it on again. The
+limits are checked only while lid sleep is actually disabled, so leaving the
+switch on does not cost you anything while no agent is working.
 
 A closed Mac cannot cool itself well in a bag. For long runs, leave it on a hard
 surface and plugged in.

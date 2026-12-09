@@ -249,7 +249,13 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
 
     public func installState() -> LidHelperInstallState {
         do {
-            _ = try client.send(LidHelperRequest(command: .status))
+            let response = try client.send(LidHelperRequest(command: .status))
+            // Same protocol is not enough: a fixed helper must replace the old one.
+            if let running = response.helperBuild,
+               let bundled = Self.sha256(of: bundledHelperURL),
+               running != bundled {
+                return .outdated
+            }
             return .ready
         } catch AgentWakeHelperError.notInstalled {
             return .notInstalled
@@ -258,6 +264,22 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
         } catch {
             return .unreachable(error.localizedDescription)
         }
+    }
+
+    private var bundledHelperURL: URL {
+        bundleURL.appendingPathComponent(AgentWakeHelperConstants.bundledHelperRelativePath)
+    }
+
+    /// Whether a helper has been installed on this Mac. A file check only.
+    public static var isInstalledOnDisk: Bool {
+        FileManager.default.fileExists(atPath: AgentWakeHelperConstants.installedHelperPath)
+    }
+
+    public static func sha256(of url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     public func statusMessage() -> String {
@@ -282,11 +304,10 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
             return statusMessage()
         }
 
-        let bundledHelper = bundleURL.appendingPathComponent(AgentWakeHelperConstants.bundledHelperRelativePath)
-        guard let helperData = try? Data(contentsOf: bundledHelper) else {
+        let bundledHelper = bundledHelperURL
+        guard let expectedHash = Self.sha256(of: bundledHelper) else {
             throw AgentWakeHelperError.unavailable("This copy of AgentWake does not include the helper: \(bundledHelper.path)")
         }
-        let expectedHash = SHA256.hash(data: helperData).map { String(format: "%02x", $0) }.joined()
 
         removeLegacyServiceRegistration()
 

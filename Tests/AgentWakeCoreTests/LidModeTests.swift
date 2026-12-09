@@ -527,6 +527,51 @@ struct LidModeTests {
         #expect(helper.systemValue == 0, "a cutoff is release-only; the user turns it back on")
     }
 
+    @Test func limitsDoNotTurnOffASwitchThatIsOnlyWaiting() throws {
+        // Lid mode is on but no agent is working, so nothing is being kept awake.
+        // Running the battery down during ordinary use must not disarm it.
+        let (controller, helper, _, _) = try makeController()
+        try controller.arm()
+        let hold = Box(AgentAggregateHoldState(shouldHold: false, heldSessionIDs: []))
+        let monitor = ClosedLidSafetyMonitor(
+            settingsProvider: { AgentWakeSettings() },
+            controller: controller,
+            holdStateProvider: { hold.value },
+            inputProvider: { _ in
+                LidSafetyInput(isOnBattery: true, batteryPercent: 5, thermalPressure: .critical, temperature: .unavailable)
+            }
+        )
+
+        monitor.evaluateNow()
+        #expect(controller.status() == .armedIdle)
+        #expect(helper.systemValue == 0)
+
+        // The moment it would take effect, the limits apply.
+        hold.value = AgentAggregateHoldState(shouldHold: true, heldSessionIDs: [UUID()])
+        monitor.evaluateNow()
+        #expect(controller.status() == .cutoff(.battery))
+        #expect(helper.systemValue == 0)
+    }
+
+    @Test func anInstalledHelperFromADifferentBuildIsReplaced() throws {
+        let bundle = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agentwake-bundle-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let bundled = bundle.appendingPathComponent(AgentWakeHelperConstants.bundledHelperRelativePath)
+        try FileManager.default.createDirectory(at: bundled.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("helper build 2".utf8).write(to: bundled)
+        let bundledHash = try #require(AgentWakePrivilegedHelperManager.sha256(of: bundled))
+
+        let client = FixedStatusClient()
+        let manager = AgentWakePrivilegedHelperManager(client: client, bundleURL: bundle)
+
+        client.build = bundledHash
+        #expect(manager.installState() == .ready)
+        client.build = "some-older-build"
+        #expect(manager.installState() == .outdated, "same protocol, different binary: a fix must reach installed users")
+        client.build = nil
+        #expect(manager.installState() == .ready, "a helper that reports no build is not second-guessed")
+    }
+
     @Test func uninstallStopsBeforeRemovingAnythingIfLidSleepCannotBeRestored() throws {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agentwake-uninstall-\(UUID().uuidString.prefix(8))")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -671,6 +716,14 @@ final class FakeHelper: LidHelperClient, @unchecked Sendable {
             }
             return core.handle(request, peerUID: 501)
         }
+    }
+}
+
+final class FixedStatusClient: LidHelperClient, @unchecked Sendable {
+    var build: String?
+
+    func send(_ request: LidHelperRequest) throws -> LidHelperResponse {
+        LidHelperResponse(ok: true, message: "Helper running", helperBuild: build)
     }
 }
 

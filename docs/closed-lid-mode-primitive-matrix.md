@@ -1,5 +1,7 @@
 # Closed-Lid Mode Primitive Matrix
 
+> **Historical.** This records work done before v0.4. Parts of it describe code that has since been replaced; see [architecture.md](architecture.md) for how AgentWake works now.
+
 Check date: May 13, 2026
 
 Original issue: [#7](https://github.com/makeavish/AgentWake/issues/7)

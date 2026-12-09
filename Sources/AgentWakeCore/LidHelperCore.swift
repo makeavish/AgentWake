@@ -84,6 +84,9 @@ public struct LidHelperResponse: Codable, Equatable, Sendable {
     public var heldSince: Date?
     public var lastReleaseReason: LidHelperReleaseReason?
     public var lastReleaseAt: Date?
+    /// SHA-256 of the running helper's executable, so the app can tell when
+    /// the installed helper is not the one it ships.
+    public var helperBuild: String?
 
     public init(
         protocolVersion: Int = AgentWakeHelperConstants.protocolVersion,
@@ -95,8 +98,10 @@ public struct LidHelperResponse: Codable, Equatable, Sendable {
         expiresAt: Date? = nil,
         heldSince: Date? = nil,
         lastReleaseReason: LidHelperReleaseReason? = nil,
-        lastReleaseAt: Date? = nil
+        lastReleaseAt: Date? = nil,
+        helperBuild: String? = nil
     ) {
+        self.helperBuild = helperBuild
         self.protocolVersion = protocolVersion
         self.ok = ok
         self.message = message
@@ -169,6 +174,7 @@ public final class LidHelperCore {
     private let backend: LidHelperPowerBackend
     private let ledgerStore: LidHelperLedgerStore
     private let allowedUID: UInt32?
+    private let buildIdentity: String?
     private let now: () -> Date
     private var lastReleaseReason: LidHelperReleaseReason?
     private var lastReleaseAt: Date?
@@ -183,11 +189,13 @@ public final class LidHelperCore {
         backend: LidHelperPowerBackend,
         ledgerStore: LidHelperLedgerStore,
         allowedUID: UInt32?,
+        buildIdentity: String? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.backend = backend
         self.ledgerStore = ledgerStore
         self.allowedUID = allowedUID
+        self.buildIdentity = buildIdentity
         self.now = now
     }
 
@@ -365,7 +373,8 @@ public final class LidHelperCore {
             expiresAt: ledger?.expiresAt,
             heldSince: ledger?.appliedAt,
             lastReleaseReason: lastReleaseReason,
-            lastReleaseAt: lastReleaseAt
+            lastReleaseAt: lastReleaseAt,
+            helperBuild: buildIdentity
         )
     }
 
@@ -380,7 +389,8 @@ public final class LidHelperCore {
             expiresAt: ledger?.expiresAt,
             heldSince: ledger?.appliedAt,
             lastReleaseReason: lastReleaseReason,
-            lastReleaseAt: lastReleaseAt
+            lastReleaseAt: lastReleaseAt,
+            helperBuild: buildIdentity
         )
     }
 

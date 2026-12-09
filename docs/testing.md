@@ -56,6 +56,8 @@ run against this version:
 - Codex running the hooks after they are approved with `/hooks`.
 - The temperature cutoff on a Mac whose sensor units verify.
 
+The sections below describe the shell harnesses under `scripts/`, written before v0.4. They are kept for reference and are not part of CI.
+
 ## Integration Checks
 
 The V1 integration layer has both portable checks and contract fixtures:

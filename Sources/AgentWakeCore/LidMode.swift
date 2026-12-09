@@ -141,6 +141,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
     private var helperProblem: AgentWakeHelperError?
     private var heldByOther = false
     private var lastHoldWantedAt: Date?
+    private var lastOtherCheckAt: Date?
     private var lastError: String?
 
     public init(
@@ -383,7 +384,20 @@ public final class ClosedLidModeController: @unchecked Sendable {
         }
     }
 
+    /// Notices lid sleep disabled by something else. This spawns `pmset`, so it
+    /// runs at most once a minute.
     private func refreshHeldByOther() {
+        let timestamp = now()
+        let due = lock.withLock { () -> Bool in
+            if let last = lastOtherCheckAt, timestamp.timeIntervalSince(last) < 60 {
+                return false
+            }
+            lastOtherCheckAt = timestamp
+            return true
+        }
+        guard due else {
+            return
+        }
         let value = try? readDisablesleep()
         lock.withLock {
             heldByOther = value == 1 && !helperHolding
@@ -590,7 +604,11 @@ public final class ClosedLidSafetyMonitor: AppLifecycleComponent, @unchecked Sen
     private func evaluateOnQueue() {
         let hold = holdStateProvider()
 
-        if controller.isArmed {
+        // The limits guard a Mac that is being kept awake with its lid shut. They
+        // apply only while that is happening or about to: an idle switch is not
+        // turned off because the battery ran low during ordinary use.
+        let inEffect = controller.isArmed && (hold.shouldHold || controller.isAgentWakeOwnedEnabled())
+        if inEffect {
             let settings = settingsProvider().safety
             if let reason = evaluator.evaluate(inputProvider(now()), settings: settings) {
                 let outcome: String

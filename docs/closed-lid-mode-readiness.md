@@ -1,5 +1,7 @@
 # Closed-Lid Mode Readiness
 
+> **Historical.** This records work done before v0.4. Parts of it describe code that has since been replaced; see [architecture.md](architecture.md) for how AgentWake works now.
+
 This page preserves the Closed-Lid Mode readiness evidence gathered for issue #7.
 The remaining manual hardware and app-level validation now lives in the single
 final E2E tracker: [#120](https://github.com/makeavish/AgentWake/issues/120).
