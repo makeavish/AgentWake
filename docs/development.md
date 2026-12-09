@@ -26,18 +26,40 @@ approval because it changes `pmset disablesleep`.
 ## Check
 
 ```sh
-scripts/validate.sh
+swift build
+scripts/test.sh
 ```
 
-The portable checks cover the state/menu model, lifecycle component boundaries,
-persistence/privacy contracts, safety policy behavior, CLI parsing, AppKit
-launch smoke, and V1 integration primitives: adapter redaction/no-op behavior,
-Claude Code and Codex config patching, native Codex hook reduction,
-owned-block removal, and integration removal suppression.
+`scripts/test.sh` runs both test targets. With only the Command Line Tools
+installed, SwiftPM does not always hand the Swift Testing macro plugin to the
+compiler and a plain `swift test` fails with "plugin for module 'TestingMacros'
+not found"; the script loads the plugin explicitly. With full Xcode selected,
+`swift test` works too.
 
-The local Command Line Tools environment may lack `Testing` and `XCTest`, so `AgentWakeCoreChecks` remains the portable assertion gate for those machines. When full Xcode is installed under `/Applications`, `scripts/validate.sh` uses it through `DEVELOPER_DIR` for SwiftPM tests without requiring `sudo xcode-select`. On CI and full toolchains with `Testing` or `XCTest`, `swift test` runs the standard SwiftPM test targets.
+`scripts/validate.sh` is the older readiness harness for the shell tooling under
+`scripts/`. It is not part of CI.
 
-See [testing.md](testing.md) for the full validation matrix, contract-test structure, power snapshot harness, and manual hardware checklist.
+## Running a development copy safely
+
+By default a development build uses the same data directory, agent
+configuration and helper as an installed AgentWake. To keep it apart:
+
+```sh
+AGENTWAKE_APP_SUPPORT_DIR=/tmp/agentwake-dev swift run AgentWake
+```
+
+With that variable set, the app, CLI and hook adapter use the given directory,
+the app does not install hooks into `~/.claude` or `~/.codex`, and it can run
+alongside an installed copy. It still talks to the real helper if one is
+installed, so leave Lid-Closed Awake off in a development copy.
+
+To send it events, run the adapter by hand with the same variable:
+
+```sh
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"dev","prompt_id":"t1"}' |
+  AGENTWAKE_APP_SUPPORT_DIR=/tmp/agentwake-dev \
+  "$(swift build --show-bin-path)/AgentWakeHookAdapter" --mode claude-hook --agent claude-code
+```
 
 ## Local Data
 

@@ -1,5 +1,67 @@
 # Changelog
 
+## Unreleased
+
+A rewrite of how AgentWake detects work and how Lid-Closed Awake stays safe.
+See [docs/architecture.md](docs/architecture.md).
+
+Detection:
+
+- A turn now ends only on a real end signal: the agent stops, fails, is
+  interrupted or goes idle, the session ends, or the agent process exits. The
+  90-second and 30-minute timers that released the Mac mid-turn are gone.
+- Holds are tracked per session and turn, so finishing one Codex thread no
+  longer releases another in the same process.
+- A late tool event can no longer bring back a hold after `Stop`.
+- The agent process is found from the hook's ancestors and watched for exit,
+  instead of by matching binary names. This fixes Claude Code from the native
+  installer and Codex hosted inside ChatGPT.app.
+- Subagents, background agents and permission prompts are tracked. A turn
+  waiting on you holds for 15 minutes.
+- "Keep awake while open" is back in the menu for sessions that are open but
+  not working.
+
+Hooks and config files:
+
+- Hooks run in the background, write one small file and exit. They no longer
+  open a socket, so a hook cannot stall the agent or crash AgentWake.
+- Codex hooks are installed in `~/.codex/hooks.json`. AgentWake no longer edits
+  `config.toml`, apart from removing the block older versions wrote, and no
+  longer wraps `notify`.
+- Editing `~/.claude/settings.json` keeps your key order and number formatting.
+- Symlinked config files are followed. Three backups are kept instead of one
+  per write.
+- An integration shows as working only once an event has arrived. For Codex,
+  that means after you approve the hooks with `/hooks`.
+
+Lid-Closed Awake:
+
+- It is now a standing switch: lid sleep is disabled while an agent works,
+  restored two minutes after, and disabled again for the next turn. You can
+  turn it on before starting work.
+- The helper holds a 90-second lease and restores lid sleep by itself if the
+  app stops renewing, including after a crash. It records the previous setting
+  before changing it and restores from that record at startup.
+- The helper runs from a root-owned copy instead of from the app bundle, and
+  accepts commands only from the user who installed it.
+- New time limit, 12 hours by default.
+- Critical thermal pressure turns it off again. The temperature sensor is now
+  advisory unless its units can be verified, and one failed reading no longer
+  turns the mode off.
+- A battery cutoff no longer suppresses normal sleep protection afterwards.
+
+Other:
+
+- Uninstall stops at the first step that fails and keeps the app.
+- The menu shows when macOS refused the request to stay awake.
+- A pause from the command line can be resumed from the menu, and
+  `release now` also ends a manual hold.
+- Only one copy of the app runs per user.
+
+Upgrading from 0.3: Codex will ask you to approve the hooks again. The old
+helper is removed the first time the new version starts or you turn on
+Lid-Closed Awake, which asks for your password once.
+
 ## v0.3.0 - 2026-06-02
 
 - Handles Claude Code `PostToolUseFailure` and `StopFailure` hooks so failed

@@ -6,7 +6,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarApp: MenuBarApp?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let services = AgentWakeServices(autoInstallIntegrations: true)
+        // A development copy pointed at its own data directory must not edit
+        // the real Claude Code and Codex configuration.
+        let isDevelopmentCopy = ProcessInfo.processInfo.environment[AgentWakePaths.overrideEnvironmentKey] != nil
+        let services = AgentWakeServices(autoInstallIntegrations: !isDevelopmentCopy)
         let app = MenuBarApp(services: services)
         menuBarApp = app
         app.start()
