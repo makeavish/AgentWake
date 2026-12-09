@@ -183,7 +183,13 @@ signature. The boundary it enforces instead:
   limit and the battery floor.
 
 So any process running as the user can ask for the lid to stay awake, within
-those bounds, and nothing more. With a Developer ID this would become an XPC
+those bounds, and nothing more.
+
+Installing the helper is a separate boundary, and a weaker one. The app checks
+its own code-signature seal before asking for the password, which catches a
+corrupted or casually modified copy. It does not stop a process already running
+as the user from replacing and re-signing the app before an install: an ad-hoc
+signature names no identity to pin. The administrator prompt is the gate. With a Developer ID this would become an XPC
 service that checks the caller's signature, which is what the original design
 called for.
 

@@ -305,6 +305,12 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
         }
 
         let bundledHelper = bundledHelperURL
+        // Refuse to install a helper from an app whose contents no longer match
+        // its code signature. This catches a corrupted or casually modified
+        // copy. It is not a defence against a determined process running as
+        // this user, which could re-sign the app; without a Developer ID there
+        // is no identity to pin, and the administrator prompt is the gate.
+        try verifyBundleIsIntact()
         guard let expectedHash = Self.sha256(of: bundledHelper) else {
             throw AgentWakeHelperError.unavailable("This copy of AgentWake does not include the helper: \(bundledHelper.path)")
         }
@@ -316,7 +322,8 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
                 bundledHelperPath: bundledHelper.path,
                 expectedSHA256: expectedHash,
                 allowedUID: getuid()
-            )
+            ),
+            prompt: "AgentWake wants to install its Lid-Closed Awake helper."
         )
 
         // launchd needs a moment to start the helper and create its socket.
@@ -343,7 +350,10 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
             return "Helper: not installed"
         }
 
-        try runAdministratorShellScript(Self.uninstallScript())
+        try runAdministratorShellScript(
+            Self.uninstallScript(),
+            prompt: "AgentWake wants to remove its Lid-Closed Awake helper."
+        )
         return "Helper: removed"
     }
 
@@ -422,14 +432,42 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
         ].joined()
     }
 
-    private func runAdministratorShellScript(_ lines: [String]) throws {
+    /// The AppleScript that runs `lines` as root after one password prompt.
+    static func administratorAppleScript(_ lines: [String], prompt: String) -> String {
         let script = lines.joined(separator: " && ")
-        let appleScript = "do shell script \(appleScriptString(script)) with administrator privileges"
+        return "do shell script \(appleScriptString(script)) with prompt \(appleScriptString(prompt)) with administrator privileges"
+    }
+
+    private func verifyBundleIsIntact() throws {
+        // A development build run outside an app bundle has no seal to check.
+        guard bundleURL.pathExtension == "app" else {
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--verify", "--deep", "--strict", bundleURL.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            throw AgentWakeHelperError.unavailable("Could not check this copy of AgentWake: \(error.localizedDescription)")
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw AgentWakeHelperError.unavailable(
+                "This copy of AgentWake has been changed since it was built, so its helper will not be installed. Download a fresh copy and try again."
+            )
+        }
+    }
+
+    private func runAdministratorShellScript(_ lines: [String], prompt: String) throws {
+        let appleScript = Self.administratorAppleScript(lines, prompt: prompt)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", appleScript]
         let errorPipe = Pipe()
-        process.standardOutput = Pipe()
+        process.standardOutput = FileHandle.nullDevice
         process.standardError = errorPipe
 
         do {

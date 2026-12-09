@@ -218,6 +218,29 @@ struct LidHelperCoreTests {
             #expect(process.terminationStatus == 0, "script does not parse: \(script)")
         }
 
+        // The scripts reach root through AppleScript. Compile, without running,
+        // the exact text osascript would be given, so a quoting mistake shows up here.
+        let scratch = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agentwake-osa-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        for (index, lines) in [
+            AgentWakePrivilegedHelperManager.installScript(
+                bundledHelperPath: "/Applications/Agent \"Wake's\".app/Contents/Library/PrivilegedHelperTools/AgentWakeHelper",
+                expectedSHA256: String(repeating: "a", count: 64),
+                allowedUID: 501
+            ),
+            AgentWakePrivilegedHelperManager.uninstallScript()
+        ].enumerated() {
+            let source = AgentWakePrivilegedHelperManager.administratorAppleScript(lines, prompt: "AgentWake wants to \"install\" its helper.")
+            let compile = Process()
+            compile.executableURL = URL(fileURLWithPath: "/usr/bin/osacompile")
+            compile.arguments = ["-e", source, "-o", scratch.appendingPathComponent("script-\(index).scpt").path]
+            compile.standardError = FileHandle.nullDevice
+            try compile.run()
+            compile.waitUntilExit()
+            #expect(compile.terminationStatus == 0, "AppleScript does not compile: \(source)")
+        }
+
         #expect(install.contains("shasum -a 256"), "the copy is checked before it is trusted")
         #expect(install.contains("--allow-uid</string><string>501"))
         #expect(install.contains("/Library/PrivilegedHelperTools/"))
