@@ -2,32 +2,46 @@ import Darwin
 import Foundation
 
 enum AtomicFileWriter {
+    /// Replaces the file at `destinationURL` in one step, so a reader never sees
+    /// a partial write. A symlink is followed and the file it points to is
+    /// replaced; the link itself is left alone. An existing file's permissions
+    /// are kept.
     static func write(
         _ data: Data,
         to destinationURL: URL,
         fileManager: FileManager = .default
     ) throws {
-        let directoryURL = destinationURL.deletingLastPathComponent()
+        let target = destinationURL.resolvingSymlinksInPath()
+        let directoryURL = target.deletingLastPathComponent()
         try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
-        let temporaryURL = directoryURL.appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).tmp")
-        fileManager.createFile(atPath: temporaryURL.path, contents: nil)
+        let existingMode = (try? fileManager.attributesOfItem(atPath: target.path))?[.posixPermissions] as? NSNumber
+        let temporaryURL = directoryURL.appendingPathComponent(".\(target.lastPathComponent).\(UUID().uuidString).tmp")
+        guard fileManager.createFile(atPath: temporaryURL.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporaryURL.path])
+        }
 
         do {
             let handle = try FileHandle(forWritingTo: temporaryURL)
-            defer {
+            do {
+                try handle.write(contentsOf: data)
+                try handle.synchronize()
+                try handle.close()
+            } catch {
                 try? handle.close()
+                throw error
             }
 
-            try handle.write(contentsOf: data)
-            try handle.synchronize()
-
-            if fileManager.fileExists(atPath: destinationURL.path) {
-                _ = try fileManager.replaceItemAt(destinationURL, withItemAt: temporaryURL)
-            } else {
-                try fileManager.moveItem(at: temporaryURL, to: destinationURL)
+            if let existingMode {
+                _ = chmod(temporaryURL.path, mode_t(existingMode.uint16Value))
             }
-
+            guard rename(temporaryURL.path, target.path) == 0 else {
+                throw NSError(
+                    domain: NSPOSIXErrorDomain,
+                    code: Int(errno),
+                    userInfo: [NSFilePathErrorKey: target.path]
+                )
+            }
             fsyncDirectory(directoryURL)
         } catch {
             try? fileManager.removeItem(at: temporaryURL)

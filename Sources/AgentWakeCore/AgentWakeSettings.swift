@@ -168,15 +168,18 @@ public struct IntegrationState: Codable, Equatable, Sendable {
     public var patcherVersion: Int
     public var updatedAt: Date
     public var failureReason: String?
+    /// When a hook first delivered an event after this install. Nil until then.
+    public var firstEventAt: Date?
 
     public init(
         agentID: String,
         status: IntegrationInstallStatus,
         integrationID: String,
         settingsFile: String? = nil,
-        patcherVersion: Int = 1,
+        patcherVersion: Int = 2,
         updatedAt: Date = Date(),
-        failureReason: String? = nil
+        failureReason: String? = nil,
+        firstEventAt: Date? = nil
     ) {
         self.agentID = agentID
         self.status = status
@@ -185,6 +188,7 @@ public struct IntegrationState: Codable, Equatable, Sendable {
         self.patcherVersion = patcherVersion
         self.updatedAt = updatedAt
         self.failureReason = failureReason
+        self.firstEventAt = firstEventAt
     }
 }
 

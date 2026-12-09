@@ -46,6 +46,16 @@ public struct AgentWakePaths: Equatable, Sendable {
         applicationSupportDirectory.appendingPathComponent("cwd-hash-salt", isDirectory: false)
     }
 
+    /// Where hooks drop events for the app to read.
+    public var eventSpoolDirectory: URL {
+        applicationSupportDirectory.appendingPathComponent("events", isDirectory: true)
+    }
+
+    /// Held for the life of the app so a second copy can tell it is not alone.
+    public var instanceLockURL: URL {
+        runtimeDirectory.appendingPathComponent("app.lock", isDirectory: false)
+    }
+
     public var closedLidModeStateURL: URL {
         runtimeDirectory.appendingPathComponent("closed-lid-mode-state.json", isDirectory: false)
     }

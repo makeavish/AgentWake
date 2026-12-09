@@ -15,14 +15,17 @@ struct AgentWakeHookAdapterMain {
         }
 
         let host = parser.value(for: "--host") ?? agent.rawValue
-        let parentPID = Int32(Darwin.getppid())
-        let processIdentity = adapterProcessIdentity(parentPID: parentPID, agent: agent)
+        let ancestry = ProcessAncestry.agentCandidates(
+            forHookProcess: Int32(Darwin.getpid()),
+            inspector: LibprocProcessInspector()
+        )
         let salt = try? CWDHashSaltStore().loadOrCreateSalt()
         let context = HookAdapterContext(
             agent: agent,
             host: host,
-            processID: processIdentity.pid,
-            processStartTime: processIdentity.processStartTime,
+            processID: ancestry.first?.pid,
+            processStartTime: ancestry.first?.startTime,
+            ancestry: ancestry,
             cwdHashSalt: salt
         )
         let runner = HookAdapterRunner()
@@ -51,18 +54,6 @@ struct AgentWakeHookAdapterMain {
         }
         exit(result.exitCode)
     }
-}
-
-private func adapterProcessIdentity(parentPID: Int32, agent: AgentKind) -> HookAdapterProcessIdentity {
-    guard let snapshots = try? LibprocProcessSnapshotProvider().snapshots() else {
-        return HookAdapterProcessIdentity(pid: parentPID)
-    }
-
-    return HookAdapterProcessResolver.nearestAgentProcess(
-        startingAt: parentPID,
-        agent: agent,
-        snapshots: snapshots
-    )
 }
 
 private struct HookAdapterArgumentParser {

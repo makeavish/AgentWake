@@ -2,15 +2,21 @@ import Foundation
 
 public struct IntegrationInstallLocations: Equatable, Sendable {
     public var claudeSettingsURL: URL
+    /// Codex's `hooks.json`, where AgentWake's Codex hooks live.
+    public var codexHooksURL: URL
+    /// Codex's `config.toml`. Only read to remove what older versions wrote there.
     public var codexConfigURL: URL
     public var adapterPath: String
 
     public init(
         claudeSettingsURL: URL,
+        codexHooksURL: URL? = nil,
         codexConfigURL: URL,
         adapterPath: String
     ) {
         self.claudeSettingsURL = claudeSettingsURL
+        self.codexHooksURL = codexHooksURL
+            ?? codexConfigURL.deletingLastPathComponent().appendingPathComponent("hooks.json")
         self.codexConfigURL = codexConfigURL
         self.adapterPath = adapterPath
     }
@@ -19,6 +25,7 @@ public struct IntegrationInstallLocations: Equatable, Sendable {
         let home = fileManager.homeDirectoryForCurrentUser
         return IntegrationInstallLocations(
             claudeSettingsURL: home.appendingPathComponent(".claude").appendingPathComponent("settings.json"),
+            codexHooksURL: home.appendingPathComponent(".codex").appendingPathComponent("hooks.json"),
             codexConfigURL: home.appendingPathComponent(".codex").appendingPathComponent("config.toml"),
             adapterPath: defaultAdapterPath()
         )
@@ -37,6 +44,14 @@ public struct IntegrationInstallLocations: Equatable, Sendable {
     }
 }
 
+/// Whether an installed integration is actually delivering events.
+public enum IntegrationDelivery: Equatable, Sendable {
+    /// Hooks are written but no event has arrived since. For Codex this usually
+    /// means the hooks are waiting to be approved with `/hooks`.
+    case awaitingFirstEvent
+    case delivering(lastEventAt: Date)
+}
+
 public struct IntegrationStatusSnapshot: Equatable, Sendable {
     public var agentID: String
     public var displayName: String
@@ -44,6 +59,8 @@ public struct IntegrationStatusSnapshot: Equatable, Sendable {
     public var autoInstallSuppressed: Bool
     public var settingsFile: String?
     public var failureReason: String?
+    /// Nil unless the integration is installed.
+    public var delivery: IntegrationDelivery?
 
     public init(
         agentID: String,
@@ -51,7 +68,8 @@ public struct IntegrationStatusSnapshot: Equatable, Sendable {
         status: IntegrationInstallStatus,
         autoInstallSuppressed: Bool = false,
         settingsFile: String? = nil,
-        failureReason: String? = nil
+        failureReason: String? = nil,
+        delivery: IntegrationDelivery? = nil
     ) {
         self.agentID = agentID
         self.displayName = displayName
@@ -59,6 +77,32 @@ public struct IntegrationStatusSnapshot: Equatable, Sendable {
         self.autoInstallSuppressed = autoInstallSuppressed
         self.settingsFile = settingsFile
         self.failureReason = failureReason
+        self.delivery = delivery
+    }
+
+    /// One line for the user: what state the integration is in and what, if
+    /// anything, they need to do.
+    public var summary: String {
+        switch status {
+        case .installed:
+            switch delivery {
+            case .delivering:
+                return "Working"
+            case .awaitingFirstEvent, nil:
+                if agentID == AgentKind.codexCLI.rawValue {
+                    return "Installed, waiting for Codex to run the hooks. Open Codex and approve them with /hooks."
+                }
+                return "Installed, waiting for the first event from a new session."
+            }
+        case .notInstalled:
+            return "Not installed"
+        case .failed:
+            return "Failed" + (failureReason.map { ": \($0)" } ?? "")
+        case .degraded:
+            return "Degraded" + (failureReason.map { ": \($0)" } ?? "")
+        case .removed:
+            return "Removed"
+        }
     }
 }
 
@@ -106,6 +150,8 @@ public final class IntegrationManager: StubLifecycleComponent {
     private let installLocations: IntegrationInstallLocations?
     private let homeDirectory: String
     private let now: @Sendable () -> Date
+    /// Reports when a hook last delivered an event for an agent in this run.
+    public var lastEventProvider: (AgentKind) -> Date? = { _ in nil }
 
     public init(
         settingsStore: SettingsStore? = nil,
@@ -162,13 +208,25 @@ public final class IntegrationManager: StubLifecycleComponent {
 
             let state = settings.integrationStates[configuration.id]
             let suppression = settings.integrationSuppressions[configuration.id]
+            var delivery: IntegrationDelivery?
+            if state?.status == .installed, let agent = AgentKind(agentID: configuration.id) {
+                // An event counts only if it arrived after the hooks were last written.
+                if let lastEventAt = lastEventProvider(agent), lastEventAt >= (state?.updatedAt ?? .distantPast) {
+                    delivery = .delivering(lastEventAt: lastEventAt)
+                } else if let verifiedAt = state?.firstEventAt {
+                    delivery = .delivering(lastEventAt: verifiedAt)
+                } else {
+                    delivery = .awaitingFirstEvent
+                }
+            }
             return IntegrationStatusSnapshot(
                 agentID: configuration.id,
                 displayName: configuration.displayName,
                 status: state?.status ?? .notInstalled,
                 autoInstallSuppressed: suppression?.doNotAutoInstall == true,
                 settingsFile: state?.settingsFile,
-                failureReason: state?.failureReason
+                failureReason: state?.failureReason,
+                delivery: delivery
             )
         }
     }
@@ -177,6 +235,14 @@ public final class IntegrationManager: StubLifecycleComponent {
         snapshots()
             .map { snapshot in
                 var parts = ["\(snapshot.agentID): \(snapshot.status.rawValue)"]
+                switch snapshot.delivery {
+                case .awaitingFirstEvent:
+                    parts.append("events=none-yet")
+                case .delivering:
+                    parts.append("events=arriving")
+                case nil:
+                    break
+                }
                 if snapshot.autoInstallSuppressed {
                     parts.append("suppressed")
                 }
@@ -203,7 +269,7 @@ public final class IntegrationManager: StubLifecycleComponent {
                 return nil
             }
 
-            guard let target = target(for: agent) else {
+            guard let locations = installLocations else {
                 return IntegrationPreview(
                     agentID: configuration.id,
                     displayName: configuration.displayName,
@@ -213,25 +279,39 @@ public final class IntegrationManager: StubLifecycleComponent {
                 )
             }
 
+            let primary = primaryURL(for: agent, locations: locations)
             do {
-                let currentData = try readConfigDataIfPresent(at: target.url)
-                let plan = try installPlan(for: agent, currentData: currentData, adapterPath: target.adapterPath)
+                let steps = try installSteps(for: agent, locations: locations)
                 return IntegrationPreview(
                     agentID: configuration.id,
                     displayName: configuration.displayName,
-                    settingsFile: target.url.path,
-                    dryRunDiff: plan.dryRunDiff
+                    settingsFile: primary.path,
+                    dryRunDiff: steps.flatMap(\.plan.dryRunDiff)
                 )
             } catch {
                 return IntegrationPreview(
                     agentID: configuration.id,
                     displayName: configuration.displayName,
-                    settingsFile: target.url.path,
+                    settingsFile: primary.path,
                     dryRunDiff: [],
                     failureReason: failureReason(for: error)
                 )
             }
         }
+    }
+
+    /// Records that hooks for `agent` delivered an event, so the status stays
+    /// "working" across restarts.
+    public func noteEventDelivered(agent: AgentKind, at date: Date) {
+        guard let settingsStore,
+              var state = settingsStore.settings.integrationStates[agent.rawValue],
+              state.status == .installed,
+              state.firstEventAt == nil,
+              date >= state.updatedAt else {
+            return
+        }
+        state.firstEventAt = date
+        try? settingsStore.recordIntegrationState(state)
     }
 
     @discardableResult
@@ -274,28 +354,30 @@ public final class IntegrationManager: StubLifecycleComponent {
         }
 
         do {
-            guard let target = target(for: agent) else {
+            guard let locations = installLocations else {
                 throw IntegrationManagerError.missingInstallLocations
             }
 
-            let currentData = try readConfigDataIfPresent(at: target.url)
-            let plan = try installPlan(for: agent, currentData: currentData, adapterPath: target.adapterPath)
-            try validate(plan, for: agent)
-            if plan.patchedData != currentData {
-                try IntegrationConfigWriter.write(plan, to: target.url, fileManager: fileManager)
+            let steps = try installSteps(for: agent, locations: locations)
+            let changed = try apply(steps)
+            let primary = primaryURL(for: agent, locations: locations)
+            let previous = settingsStore?.settings.integrationStates[agentID]
+            if !changed, previous?.status == .installed, previous?.settingsFile == primary.path {
+                // Nothing was rewritten, so the hooks the agent already knows are untouched.
+                return "\(agentID): installed"
             }
             return try recordSetup(
                 agentID: agentID,
                 status: .installed,
-                integrationID: plan.manifest.ownerMarker,
-                settingsFile: target.url.path
+                integrationID: integrationID(for: agentID),
+                settingsFile: primary.path
             )
         } catch {
             _ = try? recordSetup(
                 agentID: agentID,
                 status: .failed,
                 integrationID: integrationID(for: agentID),
-                settingsFile: targetURL(for: agent)?.path,
+                settingsFile: installLocations.map { primaryURL(for: agent, locations: $0).path },
                 failureReason: failureReason(for: error)
             )
             throw error
@@ -308,27 +390,22 @@ public final class IntegrationManager: StubLifecycleComponent {
             throw IntegrationManagerError.unsupportedAgent(agentID)
         }
         let timestamp = date ?? now()
-        let targetURL = targetURL(for: agent)
+        let primary = installLocations.map { primaryURL(for: agent, locations: $0) }
 
         try settingsStore?.recordIntegrationSuppression(
             agentID: agentID,
             reason: "removed-by-user"
         )
 
-        if let targetURL, fileManager.fileExists(atPath: targetURL.path) {
+        if let locations = installLocations {
             do {
-                let currentData = try Data(contentsOf: targetURL)
-                let plan = try removalPlan(for: agent, currentData: currentData)
-                try validate(plan, for: agent)
-                if plan.patchedData != currentData {
-                    try IntegrationConfigWriter.write(plan, to: targetURL, fileManager: fileManager)
-                }
+                _ = try apply(try removalSteps(for: agent, locations: locations))
             } catch {
                 _ = try? recordSetup(
                     agentID: agentID,
                     status: .failed,
                     integrationID: integrationID(for: agentID),
-                    settingsFile: targetURL.path,
+                    settingsFile: primary?.path,
                     failureReason: failureReason(for: error)
                 )
                 throw error
@@ -339,7 +416,7 @@ public final class IntegrationManager: StubLifecycleComponent {
             agentID: agentID,
             status: .removed,
             integrationID: integrationID(for: agentID),
-            settingsFile: targetURL?.path,
+            settingsFile: primary?.path,
             updatedAt: timestamp
         )
         try settingsStore?.recordIntegrationState(state)
@@ -348,7 +425,7 @@ public final class IntegrationManager: StubLifecycleComponent {
             metadata: [
                 "agentID": agentID,
                 "integrationID": state.integrationID,
-                "settingsFile": targetURL?.path ?? "",
+                "settingsFile": primary?.path ?? "",
                 "status": "removed"
             ]
         )
@@ -414,29 +491,92 @@ public final class IntegrationManager: StubLifecycleComponent {
         }
     }
 
-    private func target(for agent: AgentKind) -> (url: URL, adapterPath: String)? {
-        guard let installLocations else {
-            return nil
-        }
-
-        return (targetURL(for: agent, locations: installLocations), installLocations.adapterPath)
+    /// One file to change, with the validated result.
+    private struct Step {
+        var url: URL
+        var currentData: Data
+        var plan: IntegrationPatchPlan
     }
 
-    private func targetURL(for agent: AgentKind) -> URL? {
-        guard let installLocations else {
-            return nil
-        }
-
-        return targetURL(for: agent, locations: installLocations)
-    }
-
-    private func targetURL(for agent: AgentKind, locations: IntegrationInstallLocations) -> URL {
+    private func primaryURL(for agent: AgentKind, locations: IntegrationInstallLocations) -> URL {
         switch agent {
         case .claudeCode:
             locations.claudeSettingsURL
         case .codexCLI:
-            locations.codexConfigURL
+            locations.codexHooksURL
         }
+    }
+
+    private func installSteps(for agent: AgentKind, locations: IntegrationInstallLocations) throws -> [Step] {
+        switch agent {
+        case .claudeCode:
+            let current = try readConfigDataIfPresent(at: locations.claudeSettingsURL)
+            let plan = try ClaudeCodeConfigPatcher().installPlan(currentData: current, adapterPath: locations.adapterPath)
+            try ClaudeCodeConfigPatcher().validate(plan.patchedData)
+            return [Step(url: locations.claudeSettingsURL, currentData: current, plan: plan)]
+
+        case .codexCLI:
+            // Write hooks.json first, then drop what older versions left in
+            // config.toml. If the second step fails, Codex may run the hook
+            // twice for a while, which is harmless; the reverse order could
+            // leave it with no hooks at all.
+            let hooksData = try readConfigDataIfPresent(at: locations.codexHooksURL)
+            let hooksPlan = try CodexHooksPatcher().installPlan(currentData: hooksData, adapterPath: locations.adapterPath)
+            try CodexHooksPatcher().validate(hooksPlan.patchedData)
+            var steps = [Step(url: locations.codexHooksURL, currentData: hooksData, plan: hooksPlan)]
+            if let legacy = try legacyCodexCleanupStep(locations: locations) {
+                steps.append(legacy)
+            }
+            return steps
+        }
+    }
+
+    private func removalSteps(for agent: AgentKind, locations: IntegrationInstallLocations) throws -> [Step] {
+        switch agent {
+        case .claudeCode:
+            guard fileManager.fileExists(atPath: locations.claudeSettingsURL.path) else {
+                return []
+            }
+            let current = try Data(contentsOf: locations.claudeSettingsURL)
+            let plan = try ClaudeCodeConfigPatcher().removalPlan(currentData: current)
+            return [Step(url: locations.claudeSettingsURL, currentData: current, plan: plan)]
+
+        case .codexCLI:
+            var steps: [Step] = []
+            if fileManager.fileExists(atPath: locations.codexHooksURL.path) {
+                let current = try Data(contentsOf: locations.codexHooksURL)
+                let plan = try CodexHooksPatcher().removalPlan(currentData: current)
+                steps.append(Step(url: locations.codexHooksURL, currentData: current, plan: plan))
+            }
+            if let legacy = try legacyCodexCleanupStep(locations: locations) {
+                steps.append(legacy)
+            }
+            return steps
+        }
+    }
+
+    private func legacyCodexCleanupStep(locations: IntegrationInstallLocations) throws -> Step? {
+        guard fileManager.fileExists(atPath: locations.codexConfigURL.path) else {
+            return nil
+        }
+        let current = try Data(contentsOf: locations.codexConfigURL)
+        let patcher = CodexConfigPatcher()
+        guard patcher.containsOwnedBlock(current) else {
+            return nil
+        }
+        let plan = try patcher.removalPlan(currentData: current)
+        try patcher.validate(plan.patchedData)
+        return Step(url: locations.codexConfigURL, currentData: current, plan: plan)
+    }
+
+    /// Writes each step whose content differs. Returns whether anything was written.
+    private func apply(_ steps: [Step]) throws -> Bool {
+        var changed = false
+        for step in steps where step.plan.patchedData != step.currentData {
+            try IntegrationConfigWriter.write(step.plan, to: step.url, fileManager: fileManager)
+            changed = true
+        }
+        return changed
     }
 
     private func readConfigDataIfPresent(at url: URL) throws -> Data {
@@ -445,40 +585,6 @@ public final class IntegrationManager: StubLifecycleComponent {
         }
 
         return try Data(contentsOf: url)
-    }
-
-    private func installPlan(
-        for agent: AgentKind,
-        currentData: Data,
-        adapterPath: String
-    ) throws -> IntegrationPatchPlan {
-        switch agent {
-        case .claudeCode:
-            try ClaudeCodeConfigPatcher().installPlan(currentData: currentData, adapterPath: adapterPath)
-        case .codexCLI:
-            try CodexConfigPatcher().installPlan(currentData: currentData, adapterPath: adapterPath)
-        }
-    }
-
-    private func removalPlan(
-        for agent: AgentKind,
-        currentData: Data
-    ) throws -> IntegrationPatchPlan {
-        switch agent {
-        case .claudeCode:
-            try ClaudeCodeConfigPatcher().removalPlan(currentData: currentData)
-        case .codexCLI:
-            try CodexConfigPatcher().removalPlan(currentData: currentData)
-        }
-    }
-
-    private func validate(_ plan: IntegrationPatchPlan, for agent: AgentKind) throws {
-        switch agent {
-        case .claudeCode:
-            try ClaudeCodeConfigPatcher().validate(plan.patchedData)
-        case .codexCLI:
-            try CodexConfigPatcher().validate(plan.patchedData)
-        }
     }
 
     private func failureReason(for error: Error) -> String {

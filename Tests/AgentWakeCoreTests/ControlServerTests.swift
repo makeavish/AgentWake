@@ -254,7 +254,7 @@ private func runCLIParsesCommandsAndSendsThroughClient() throws {
     try check(client.commands.last == .protectDetectedSessions, "Expected protect detected command")
     _ = try cli.run(arguments: ["agentwake", "list"])
     try check(client.commands.last == .list, "Expected list command")
-    _ = try cli.run(arguments: ["agentwake", "add", "/usr/local/bin/agent"])
+    _ = try cli.run(arguments: ["agentwake", "add", "--experimental", "/usr/local/bin/agent"])
     try check(client.commands.last == .add(binary: "/usr/local/bin/agent"), "Expected add command")
     _ = try cli.run(arguments: ["agentwake", "integrations", "remove", "codex-cli"])
     try check(client.commands.last == .integrationsRemove(agentID: "codex-cli"), "Expected integrations remove command")

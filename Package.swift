@@ -17,10 +17,6 @@ let package = Package(
             targets: ["AgentWakeCore"]
         ),
         .executable(
-            name: "AgentWakeCoreChecks",
-            targets: ["AgentWakeCoreChecks"]
-        ),
-        .executable(
             name: "AgentWakePowerValidation",
             targets: ["AgentWakePowerValidation"]
         ),
@@ -58,11 +54,6 @@ let package = Package(
         .executableTarget(
             name: "AgentWake",
             dependencies: ["AgentWakeCore"]
-        ),
-        .executableTarget(
-            name: "AgentWakeCoreChecks",
-            dependencies: ["AgentWakeCore"],
-            path: "Checks/AgentWakeCoreChecks"
         ),
         .executableTarget(
             name: "AgentWakePowerValidation",

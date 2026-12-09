@@ -15,11 +15,11 @@ public struct IntegrationPatcherManifest: Equatable, Sendable {
 
     public init(
         agentID: String,
-        patcherVersion: Int = 1,
+        patcherVersion: Int = 2,
         targetFiles: [String],
         ownerMarker: String,
-        backupPolicy: String = "timestamped-before-first-mutation",
-        removalStrategy: String = "remove-owned-block-only"
+        backupPolicy: String = "timestamped-before-mutation-keep-latest-3",
+        removalStrategy: String = "remove-owned-entries-only"
     ) {
         self.agentID = agentID
         self.patcherVersion = patcherVersion
@@ -60,12 +60,120 @@ public enum IntegrationPatcherError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidJSON:
-            "Integration patcher could not parse JSON."
+            "The config file is not valid JSON, so AgentWake left it unchanged."
         case .invalidEncoding:
-            "Integration patcher could not decode the config as UTF-8."
+            "The config file is not UTF-8 text, so AgentWake left it unchanged."
         case .invalidTOML(let message):
-            "Integration patcher could not update TOML: \(message)"
+            "AgentWake could not update the TOML config: \(message)"
         }
+    }
+}
+
+/// Edits the `hooks` section that Claude Code's `settings.json` and Codex's
+/// `hooks.json` share: event name → matcher groups → handlers.
+///
+/// Only handlers whose command carries AgentWake's owner marker are added or
+/// removed. Everything else in the file keeps its order and exact values.
+struct HooksDocumentEditor {
+    var ownerMarker: String
+    var mode: String
+
+    func isOwned(_ handler: OrderedJSON) -> Bool {
+        guard let command = handler["command"]?.stringValue else {
+            return false
+        }
+        return command.contains("AgentWakeHookAdapter")
+            && command.contains("--mode \(mode)")
+            && command.contains("--owner-marker \(ownerMarker)")
+    }
+
+    func parse(_ data: Data) throws -> OrderedJSON {
+        guard !data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) else {
+            return .object([])
+        }
+        guard let root = try? OrderedJSON.parse(data), root.members != nil else {
+            throw IntegrationPatcherError.invalidJSON
+        }
+        return root
+    }
+
+    /// Removes owned handlers from every event. Returns whether anything changed.
+    func removeOwned(from root: inout OrderedJSON) -> Bool {
+        guard let events = root["hooks"]?.members else {
+            return false
+        }
+
+        var changed = false
+        var keptEvents: [OrderedJSON.Member] = []
+        for event in events {
+            guard let groups = event.value.elements else {
+                keptEvents.append(event)
+                continue
+            }
+
+            var keptGroups: [OrderedJSON] = []
+            var eventChanged = false
+            for group in groups {
+                guard let handlers = group["hooks"]?.elements else {
+                    keptGroups.append(group)
+                    continue
+                }
+                let keptHandlers = handlers.filter { !isOwned($0) }
+                if keptHandlers.count == handlers.count {
+                    keptGroups.append(group)
+                    continue
+                }
+                eventChanged = true
+                if !keptHandlers.isEmpty {
+                    var next = group
+                    next["hooks"] = .array(keptHandlers)
+                    keptGroups.append(next)
+                }
+            }
+
+            if !eventChanged {
+                keptEvents.append(event)
+            } else {
+                changed = true
+                // An event left with no handlers is dropped rather than kept empty.
+                if !keptGroups.isEmpty {
+                    keptEvents.append(OrderedJSON.Member(event.key, .array(keptGroups)))
+                }
+            }
+        }
+
+        if changed {
+            root["hooks"] = .object(keptEvents)
+        }
+        return changed
+    }
+
+    /// Appends one owned handler group per event.
+    func addOwned(
+        to root: inout OrderedJSON,
+        events: [String],
+        handler: (String) -> OrderedJSON
+    ) throws {
+        var hooks = root["hooks"] ?? .object([])
+        guard hooks.members != nil else {
+            // `hooks` exists but is not an object. Do not guess at the user's intent.
+            throw IntegrationPatcherError.invalidJSON
+        }
+
+        for event in events {
+            var groups: [OrderedJSON]
+            if let existing = hooks[event] {
+                guard let elements = existing.elements else {
+                    throw IntegrationPatcherError.invalidJSON
+                }
+                groups = elements
+            } else {
+                groups = []
+            }
+            groups.append(.object([OrderedJSON.Member("hooks", .array([handler(event)]))]))
+            hooks[event] = .array(groups)
+        }
+        root["hooks"] = hooks
     }
 }
 
@@ -76,176 +184,193 @@ public struct ClaudeCodeConfigPatcher {
         ownerMarker: "com.agentwake.integration.claude-code.v1"
     )
 
-    private let encoder: JSONEncoder
+    /// Seconds Claude Code allows each hook. They run in the background, so this
+    /// only bounds a hook that hangs.
+    public static let hookTimeoutSeconds = 10
 
-    public init() {
-        encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    }
+    private let editor = HooksDocumentEditor(ownerMarker: manifest.ownerMarker, mode: "claude-hook")
+
+    public init() {}
 
     public func installPlan(currentData: Data, adapterPath: String) throws -> IntegrationPatchPlan {
-        var root = try mutableJSONObject(from: currentData)
-        var hooks = root["hooks"] as? [String: Any] ?? [:]
-
-        for event in Self.claudeHookEvents {
-            let existingGroups = hooks[event] as? [[String: Any]] ?? []
-            var groups = removeOwnedClaudeHooks(from: existingGroups).groups
-            let command = Self.command(adapterPath: adapterPath, ownerMarker: Self.manifest.ownerMarker)
-            groups.append(Self.hookGroup(command: command, includeMatcher: Self.claudeToolHookEvents.contains(event)))
-            hooks[event] = groups
+        var root = try editor.parse(currentData)
+        _ = editor.removeOwned(from: &root)
+        let command = Self.command(adapterPath: adapterPath)
+        try editor.addOwned(to: &root, events: HookAdapterMapper.claudeHookEventNames) { event in
+            var members = [
+                OrderedJSON.Member("type", .string("command")),
+                OrderedJSON.Member("command", .string(command)),
+                OrderedJSON.Member("timeout", .number(String(Self.hookTimeoutSeconds)))
+            ]
+            // SessionEnd runs while Claude Code is exiting, where a background
+            // hook may not get to finish.
+            if event != "SessionEnd" {
+                members.append(OrderedJSON.Member("async", .bool(true)))
+            }
+            return .object(members)
         }
 
-        root["hooks"] = hooks
-        let patched = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        let patched = root.serialized()
         return IntegrationPatchPlan(
             operation: .install,
             manifest: Self.manifest,
-            dryRunDiff: ["install owned Claude Code hooks for \(Self.claudeHookEvents.joined(separator: ", "))"],
+            dryRunDiff: [
+                "add AgentWake background hooks for \(HookAdapterMapper.claudeHookEventNames.joined(separator: ", "))"
+            ],
             patchedData: patched,
-            backupRequired: !currentData.isEmpty
+            backupRequired: !currentData.isEmpty && patched != currentData
         )
     }
 
     public func removalPlan(currentData: Data) throws -> IntegrationPatchPlan {
-        var root = try mutableJSONObject(from: currentData)
-        var hooks = root["hooks"] as? [String: Any] ?? [:]
-        var removedOwnedHooks = false
-
-        for event in Self.claudeHookEvents {
-            guard let existingGroups = hooks[event] as? [[String: Any]] else {
-                continue
-            }
-
-            let result = removeOwnedClaudeHooks(from: existingGroups)
-            guard result.removedOwnedHook else {
-                continue
-            }
-
-            removedOwnedHooks = true
-            if result.groups.isEmpty {
-                hooks.removeValue(forKey: event)
-            } else {
-                hooks[event] = result.groups
-            }
-        }
-
-        guard removedOwnedHooks else {
+        var root = try editor.parse(currentData)
+        guard editor.removeOwned(from: &root) else {
             return IntegrationPatchPlan(
                 operation: .remove,
                 manifest: Self.manifest,
-                dryRunDiff: ["remove owned Claude Code hooks only"],
+                dryRunDiff: ["remove AgentWake hooks only"],
                 patchedData: currentData,
                 backupRequired: false
             )
         }
 
-        root["hooks"] = hooks
-        let patched = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        if root["hooks"]?.members?.isEmpty == true {
+            root["hooks"] = nil
+        }
         return IntegrationPatchPlan(
             operation: .remove,
             manifest: Self.manifest,
-            dryRunDiff: ["remove owned Claude Code hooks only"],
-            patchedData: patched,
+            dryRunDiff: ["remove AgentWake hooks only"],
+            patchedData: root.serialized(),
             backupRequired: !currentData.isEmpty
         )
     }
 
     public func validate(_ data: Data) throws {
-        _ = try mutableJSONObject(from: data)
+        _ = try editor.parse(data)
+        // The result must also be acceptable to a standard JSON parser.
+        if !data.isEmpty, (try? JSONSerialization.jsonObject(with: data)) == nil {
+            throw IntegrationPatcherError.invalidJSON
+        }
     }
 
-    private static let claudeHookEvents = [
-        "SessionStart",
-        "UserPromptSubmit",
-        "PreToolUse",
-        "PostToolUse",
-        "PostToolUseFailure",
-        "Stop",
-        "StopFailure",
-        "SessionEnd"
-    ]
-    private static let claudeToolHookEvents: Set<String> = [
-        "PreToolUse",
-        "PostToolUse",
-        "PostToolUseFailure"
-    ]
-
-    private static func command(adapterPath: String, ownerMarker: String) -> String {
+    static func command(adapterPath: String) -> String {
         [
             shellQuote(adapterPath),
             "--mode", "claude-hook",
             "--agent", AgentKind.claudeCode.rawValue,
             "--host", AgentKind.claudeCode.rawValue,
-            "--owner-marker", ownerMarker
+            "--owner-marker", manifest.ownerMarker
         ].joined(separator: " ")
-    }
-
-    private static func hookGroup(command: String, includeMatcher: Bool) -> [String: Any] {
-        var group: [String: Any] = [
-            "hooks": [
-                [
-                    "type": "command",
-                    "command": command
-                ]
-            ]
-        ]
-
-        if includeMatcher {
-            group["matcher"] = "*"
-        }
-
-        return group
-    }
-
-    private func removeOwnedClaudeHooks(from groups: [[String: Any]]) -> (groups: [[String: Any]], removedOwnedHook: Bool) {
-        var removedOwnedHook = false
-        let groups = groups.compactMap { group -> [String: Any]? in
-            guard let handlers = group["hooks"] as? [[String: Any]] else {
-                return group
-            }
-
-            let retainedHandlers = handlers.filter { handler in
-                let command = handler["command"] as? String
-                let isOwned = Self.isOwnedClaudeCommand(command)
-                removedOwnedHook = removedOwnedHook || isOwned
-                return !isOwned
-            }
-
-            guard !retainedHandlers.isEmpty else {
-                return nil
-            }
-
-            var next = group
-            next["hooks"] = retainedHandlers
-            return next
-        }
-
-        return (groups, removedOwnedHook)
-    }
-
-    private static func isOwnedClaudeCommand(_ command: String?) -> Bool {
-        guard let command else {
-            return false
-        }
-
-        return command.contains("AgentWakeHookAdapter")
-            && command.contains("--mode claude-hook")
-            && command.contains("--owner-marker \(manifest.ownerMarker)")
-    }
-
-    private func mutableJSONObject(from data: Data) throws -> [String: Any] {
-        guard !data.isEmpty else {
-            return [:]
-        }
-
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw IntegrationPatcherError.invalidJSON
-        }
-
-        return object
     }
 }
 
+/// Installs AgentWake's hooks into Codex's `hooks.json`.
+///
+/// Codex skips new or changed hooks until the user reviews them with `/hooks`,
+/// so the command string and settings here stay stable between releases.
+public struct CodexHooksPatcher {
+    public static let manifest = IntegrationPatcherManifest(
+        agentID: AgentKind.codexCLI.rawValue,
+        targetFiles: ["~/.codex/hooks.json"],
+        ownerMarker: "com.agentwake.integration.codex-cli.v1"
+    )
+
+    private let editor = HooksDocumentEditor(ownerMarker: manifest.ownerMarker, mode: "codex-hook")
+
+    public init() {}
+
+    public func installPlan(currentData: Data, adapterPath: String) throws -> IntegrationPatchPlan {
+        var root = try editor.parse(currentData)
+        _ = editor.removeOwned(from: &root)
+        let command = Self.command(adapterPath: adapterPath)
+        try editor.addOwned(to: &root, events: HookAdapterMapper.codexHookEventNames) { event in
+            var members = [
+                OrderedJSON.Member("type", .string("command")),
+                OrderedJSON.Member("command", .string(command))
+            ]
+            switch event {
+            case "SessionEnd":
+                // Codex always runs SessionEnd hooks synchronously, for at most 3 seconds.
+                members.append(OrderedJSON.Member("timeout", .number("2")))
+            case "Interrupt":
+                members.append(OrderedJSON.Member("timeout", .number("2")))
+                members.append(OrderedJSON.Member("async", .bool(true)))
+            default:
+                members.append(OrderedJSON.Member("timeout", .number("10")))
+                members.append(OrderedJSON.Member("async", .bool(true)))
+            }
+            return .object(members)
+        }
+
+        let patched = root.serialized()
+        return IntegrationPatchPlan(
+            operation: .install,
+            manifest: Self.manifest,
+            dryRunDiff: [
+                "add AgentWake background hooks for \(HookAdapterMapper.codexHookEventNames.joined(separator: ", "))"
+            ],
+            patchedData: patched,
+            backupRequired: !currentData.isEmpty && patched != currentData
+        )
+    }
+
+    /// `patchedData` is empty when nothing but AgentWake's hooks was in the file,
+    /// which tells the writer to delete it.
+    public func removalPlan(currentData: Data) throws -> IntegrationPatchPlan {
+        var root = try editor.parse(currentData)
+        guard editor.removeOwned(from: &root) else {
+            return IntegrationPatchPlan(
+                operation: .remove,
+                manifest: Self.manifest,
+                dryRunDiff: ["remove AgentWake hooks only"],
+                patchedData: currentData,
+                backupRequired: false
+            )
+        }
+
+        let onlyEmptyHooksRemain = root.members?.allSatisfy { member in
+            member.key == "hooks" && member.value.members?.isEmpty == true
+        } ?? false
+        return IntegrationPatchPlan(
+            operation: .remove,
+            manifest: Self.manifest,
+            dryRunDiff: ["remove AgentWake hooks only"],
+            patchedData: onlyEmptyHooksRemain ? Data() : root.serialized(),
+            backupRequired: !currentData.isEmpty
+        )
+    }
+
+    public func validate(_ data: Data) throws {
+        _ = try editor.parse(data)
+        if !data.isEmpty, (try? JSONSerialization.jsonObject(with: data)) == nil {
+            throw IntegrationPatcherError.invalidJSON
+        }
+    }
+
+    public func containsOwnedHooks(_ data: Data) -> Bool {
+        guard var root = try? editor.parse(data) else {
+            return false
+        }
+        return editor.removeOwned(from: &root)
+    }
+
+    static func command(adapterPath: String) -> String {
+        [
+            shellQuote(adapterPath),
+            "--mode", "codex-hook",
+            "--agent", AgentKind.codexCLI.rawValue,
+            "--host", AgentKind.codexCLI.rawValue,
+            "--owner-marker", manifest.ownerMarker
+        ].joined(separator: " ")
+    }
+}
+
+/// Cleans up what earlier AgentWake versions wrote into Codex's `config.toml`:
+/// marked blocks holding inline hooks and a `notify` wrapper.
+///
+/// This type only removes. AgentWake no longer writes TOML, because editing a
+/// user's TOML by hand cannot be made reliable without a full parser.
 public struct CodexConfigPatcher {
     public static let manifest = IntegrationPatcherManifest(
         agentID: AgentKind.codexCLI.rawValue,
@@ -253,654 +378,233 @@ public struct CodexConfigPatcher {
         ownerMarker: "com.agentwake.integration.codex-cli.v1"
     )
 
+    private static let beginMarker = "# BEGIN \(manifest.ownerMarker)"
+    private static let endMarker = "# END \(manifest.ownerMarker)"
+    private static let previousNotifyPrefix = "# agentwake-previous-notify-base64: "
+
     public init() {}
 
-    public func installPlan(currentData: Data, adapterPath: String) throws -> IntegrationPatchPlan {
-        let content = try utf8String(from: currentData)
-        let cleaned = try removeOwnedBlock(from: content).content
-        let previousNotify = topLevelNotifyLine(in: cleaned)
-        let notifyBlock = try Self.ownedNotifyBlock(adapterPath: adapterPath, previousNotifyText: previousNotify?.text)
-        let hooksBlock = Self.ownedHooksBlock(adapterPath: adapterPath)
-        let patched = insertOwnedBlocks(notifyBlock: notifyBlock, hooksBlock: hooksBlock, replacing: previousNotify, in: cleaned)
-
-        return IntegrationPatchPlan(
-            operation: .install,
-            manifest: Self.manifest,
-            dryRunDiff: ["install Codex native hooks plus notify command with previous notify forwarding"],
-            patchedData: Data(patched.utf8),
-            backupRequired: !currentData.isEmpty
-        )
+    public func containsOwnedBlock(_ data: Data) -> Bool {
+        guard let content = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        return content.contains(Self.beginMarker)
     }
 
     public func removalPlan(currentData: Data) throws -> IntegrationPatchPlan {
-        let content = try utf8String(from: currentData)
-        let result = try removeOwnedBlock(from: content)
+        guard !currentData.isEmpty else {
+            return unchangedPlan(currentData)
+        }
+        guard let content = String(data: currentData, encoding: .utf8) else {
+            throw IntegrationPatcherError.invalidEncoding
+        }
+
+        let lines = content.components(separatedBy: "\n")
+        let blocks = try Self.ownedBlocks(in: lines)
+        guard !blocks.isEmpty else {
+            return unchangedPlan(currentData)
+        }
+
+        let ownedLines = Set(blocks.flatMap { Array($0) })
+        let outside = lines.enumerated().filter { !ownedLines.contains($0.offset) }.map(\.element)
+        // Another tool may have set its own top-level `notify` since. Restoring
+        // the recorded one as well would define the key twice.
+        let canRestoreNotify = !Self.hasTopLevelNotify(in: outside)
+
+        var output: [String] = []
+        var index = 0
+        while index < lines.count {
+            guard let block = blocks.first(where: { $0.lowerBound == index }) else {
+                output.append(lines[index])
+                index += 1
+                continue
+            }
+
+            if canRestoreNotify, let restored = Self.previousNotify(in: lines[block]) {
+                output.append(contentsOf: restored.components(separatedBy: "\n"))
+            }
+            index = block.upperBound
+
+            // Removing a block leaves the blank lines that surrounded it side
+            // by side. Keep one. Nothing else in the file is reflowed.
+            if output.last?.trimmingCharacters(in: .whitespaces).isEmpty ?? true {
+                while index < lines.count, lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
+                    index += 1
+                }
+            }
+        }
+
+        var result = output.joined(separator: "\n")
+        if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result = ""
+        } else if !result.hasSuffix("\n") {
+            result.append("\n")
+        }
+
         return IntegrationPatchPlan(
             operation: .remove,
             manifest: Self.manifest,
-            dryRunDiff: ["remove owned Codex notify block and restore previous notify when recorded"],
-            patchedData: Data(result.content.utf8),
-            backupRequired: result.removed && !currentData.isEmpty
+            dryRunDiff: ["remove AgentWake's block from config.toml and restore the notify command it replaced"],
+            patchedData: Data(result.utf8),
+            backupRequired: true
         )
     }
 
     public func validate(_ data: Data) throws {
-        let content = try utf8String(from: data)
-        _ = try Self.ownedBlockRanges(in: content)
-        if let notifyLine = topLevelNotifyLine(in: content) {
-            try Self.validateNotifyAssignment(notifyLine.text)
+        guard data.isEmpty || String(data: data, encoding: .utf8) != nil else {
+            throw IntegrationPatcherError.invalidEncoding
         }
-        try Self.validateNoDuplicateTopLevelKeys(in: content)
+        if containsOwnedBlock(data) {
+            throw IntegrationPatcherError.invalidTOML("an AgentWake block is still present")
+        }
     }
 
-    private static let beginMarker = "# BEGIN \(manifest.ownerMarker)"
-    private static let endMarker = "# END \(manifest.ownerMarker)"
-    private static let previousNotifyPrefix = "# agentwake-previous-notify-base64: "
-    private static let codexHookEvents = [
-        "SessionStart",
-        "UserPromptSubmit",
-        "PreToolUse",
-        "PostToolUse",
-        "Stop"
-    ]
-
-    private static func ownedNotifyBlock(adapterPath: String, previousNotifyText: String?) throws -> String {
-        let previousNotifyBase64 = previousNotifyText
-            .map { Data($0.utf8).base64EncodedString() } ?? "none"
-        let previousNotifyArray: [String]
-        if let previousNotifyText {
-            previousNotifyArray = try parseNotifyArray(from: previousNotifyText)
-        } else {
-            previousNotifyArray = []
-        }
-        let forwardArgument = previousNotifyArray.isEmpty ? nil : codableStringArrayBase64(previousNotifyArray)
-        var notifyCommand = [
-            adapterPath,
-            "--mode",
-            "codex-notify",
-            "--agent",
-            AgentKind.codexCLI.rawValue,
-            "--host",
-            AgentKind.codexCLI.rawValue,
-            "--owner-marker",
-            manifest.ownerMarker
-        ]
-
-        if let forwardArgument {
-            notifyCommand += ["--forward-notify", forwardArgument]
-        }
-
-        return [
-            beginMarker,
-            "# AgentWake owns this top-level Codex notify fallback.",
-            "\(previousNotifyPrefix)\(previousNotifyBase64)",
-            "notify = \(tomlArray(notifyCommand))",
-            endMarker
-        ].joined(separator: "\n")
+    private func unchangedPlan(_ data: Data) -> IntegrationPatchPlan {
+        IntegrationPatchPlan(
+            operation: .remove,
+            manifest: Self.manifest,
+            dryRunDiff: ["no AgentWake block in config.toml"],
+            patchedData: data,
+            backupRequired: false
+        )
     }
 
-    private static func ownedHooksBlock(adapterPath: String) -> String {
-        var lines = [
-            beginMarker,
-            "# AgentWake owns these Codex native hooks.",
-            "# Existing user hooks are preserved outside this owned block.",
-            ""
-        ]
-        let hookCommand = Self.codexHookCommand(adapterPath: adapterPath)
-        for event in codexHookEvents {
-            lines.append("[[hooks.\(event)]]")
-            lines.append("[[hooks.\(event).hooks]]")
-            lines.append("type = \"command\"")
-            lines.append("command = \(tomlString(hookCommand))")
-            lines.append("timeout = 1")
-            lines.append("")
-        }
-
-        lines.append(endMarker)
-        return lines.joined(separator: "\n")
-    }
-
-    private static func codexHookCommand(adapterPath: String) -> String {
-        [
-            shellQuote(adapterPath),
-            "--mode",
-            "codex-hook",
-            "--agent",
-            AgentKind.codexCLI.rawValue,
-            "--host",
-            AgentKind.codexCLI.rawValue,
-            "--owner-marker",
-            shellQuote(manifest.ownerMarker)
-        ].joined(separator: " ")
-    }
-
-    private func insertOwnedBlocks(
-        notifyBlock: String,
-        hooksBlock: String,
-        replacing notifyLine: (range: Range<String.Index>, text: String)?,
-        in content: String
-    ) -> String {
-        let withNotify: String
-        if let notifyLine {
-            var next = content
-            next.replaceSubrange(notifyLine.range, with: ensureTrailingNewline(notifyBlock))
-            withNotify = next
-        } else {
-            withNotify = notifyBlock + (content.isEmpty ? "" : "\n" + content)
-        }
-
-        return ensureTrailingNewline(ensureTrailingNewline(withNotify) + "\n" + hooksBlock)
-    }
-
-    private func removeOwnedBlock(from content: String) throws -> (content: String, removed: Bool) {
-        let blockRanges = try Self.ownedBlockRanges(in: content)
-        guard !blockRanges.isEmpty else {
-            return (content, false)
-        }
-
-        // If an external `notify =` already exists outside our owned block(s) (e.g. a
-        // third-party tool wrote a top-level notify on top of ours), skip restoring the
-        // recorded previous-notify — emitting it would create a duplicate `notify =`
-        // key and produce invalid TOML.
-        let strippedContent = stringExcluding(ranges: blockRanges, from: content)
-        let shouldRestorePreviousNotify = topLevelNotifyLine(in: strippedContent) == nil
-
-        var next = ""
-        var cursor = content.startIndex
-        for blockRange in blockRanges {
-            next.append(contentsOf: content[cursor..<blockRange.lowerBound])
-            if shouldRestorePreviousNotify {
-                let block = String(content[blockRange])
-                if let restoredNotify = previousNotifyLine(from: block) {
-                    next.append(ensureTrailingNewline(restoredNotify))
+    /// Line ranges of owned blocks, markers included.
+    private static func ownedBlocks(in lines: [String]) throws -> [Range<Int>] {
+        var blocks: [Range<Int>] = []
+        var openAt: Int?
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == beginMarker {
+                guard openAt == nil else {
+                    throw IntegrationPatcherError.invalidTOML("AgentWake block markers are nested")
                 }
+                openAt = index
+            } else if trimmed == endMarker {
+                guard let start = openAt else {
+                    throw IntegrationPatcherError.invalidTOML("AgentWake block has an end marker without a start")
+                }
+                blocks.append(start..<(index + 1))
+                openAt = nil
             }
-            cursor = blockRange.upperBound
         }
-        next.append(contentsOf: content[cursor..<content.endIndex])
-
-        let compacted = next.replacingOccurrences(of: "\n\n\n", with: "\n\n")
-        guard !compacted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ("", true)
+        guard openAt == nil else {
+            throw IntegrationPatcherError.invalidTOML("AgentWake block is missing its end marker")
         }
-        return (ensureTrailingNewline(compacted), true)
+        return blocks
     }
 
-    private func stringExcluding(ranges: [Range<String.Index>], from content: String) -> String {
-        var result = ""
-        var cursor = content.startIndex
-        for range in ranges {
-            result.append(contentsOf: content[cursor..<range.lowerBound])
-            cursor = range.upperBound
-        }
-        result.append(contentsOf: content[cursor..<content.endIndex])
-        return result
-    }
-
-    private func previousNotifyLine(from block: String) -> String? {
-        for line in block.split(separator: "\n", omittingEmptySubsequences: false) {
-            guard line.hasPrefix(Self.previousNotifyPrefix) else {
+    private static func previousNotify(in block: ArraySlice<String>) -> String? {
+        for line in block {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix(previousNotifyPrefix) else {
                 continue
             }
-
-            let raw = String(line.dropFirst(Self.previousNotifyPrefix.count))
+            let raw = String(trimmed.dropFirst(previousNotifyPrefix.count))
             guard raw != "none",
                   let data = Data(base64Encoded: raw),
-                  let restored = String(data: data, encoding: .utf8),
-                  !restored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                  let restored = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .newlines),
+                  !restored.trimmingCharacters(in: .whitespaces).isEmpty,
+                  // Never restore a command that would call back into AgentWake.
+                  !restored.contains("AgentWakeHookAdapter") else {
                 return nil
             }
-
             return restored
         }
-
         return nil
     }
 
-    private func topLevelNotifyLine(in content: String) -> (range: Range<String.Index>, text: String)? {
-        var cursor = content.startIndex
-        var inTopLevel = true
-
-        while cursor < content.endIndex {
-            let lineEnd = content[cursor...].firstIndex(of: "\n") ?? content.endIndex
-            let lineRange = cursor..<lineEnd
-            let line = String(content[lineRange])
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.hasPrefix("[") {
-                inTopLevel = false
-            }
-
-            if inTopLevel, trimmed.hasPrefix("notify") {
-                let noWhitespace = trimmed.filter { !$0.isWhitespace }
-                if noWhitespace.hasPrefix("notify=") {
-                    let assignmentEnd = notifyAssignmentEnd(startingAt: cursor, in: content)
-                    return (cursor..<assignmentEnd, String(content[cursor..<assignmentEnd]).trimmingCharacters(in: .newlines))
+    /// Whether `notify` is assigned before the first table header, in any of
+    /// TOML's three key spellings. Lines inside multi-line strings are skipped.
+    static func hasTopLevelNotify(in lines: [String]) -> Bool {
+        var multilineDelimiter: String?
+        for line in lines {
+            if let delimiter = multilineDelimiter {
+                if line.contains(delimiter) {
+                    multilineDelimiter = nil
                 }
-            }
-
-            cursor = lineEnd < content.endIndex ? content.index(after: lineEnd) : content.endIndex
-        }
-
-        return nil
-    }
-
-    private static func parseNotifyArray(from text: String) throws -> [String] {
-        guard let equals = text.firstIndex(of: "=") else {
-            throw IntegrationPatcherError.invalidTOML("notify assignment is missing '='")
-        }
-
-        let rhs = text[text.index(after: equals)...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard rhs.hasPrefix("[") else {
-            throw IntegrationPatcherError.invalidTOML("notify assignment must be an array")
-        }
-        try validateNotifyArrayRemainder(String(rhs))
-
-        guard let values = parseTomlStringArray(rhs) else {
-            throw IntegrationPatcherError.invalidTOML("notify array must contain parseable string values")
-        }
-
-        return values
-    }
-
-    private static func validateNoDuplicateTopLevelKeys(in content: String) throws {
-        // Scope: catches the realistic class of duplicate-key corruption seen in
-        // Codex config files (e.g. an external tool writes a second top-level
-        // `notify =` on top of one already present). Codex configs don't use
-        // multi-line triple-quoted strings or other constructs that would defeat
-        // a simple line-based scanner, so we keep this minimal — the upstream
-        // `topLevelNotifyLine` has the same limitation.
-        var seen: Set<String> = []
-        var inTopLevel = true
-        var cursor = content.startIndex
-
-        while cursor < content.endIndex {
-            let lineEnd = content[cursor...].firstIndex(of: "\n") ?? content.endIndex
-            let trimmed = String(content[cursor..<lineEnd]).trimmingCharacters(in: .whitespaces)
-
-            if trimmed.hasPrefix("[") {
-                inTopLevel = false
-            } else if inTopLevel, !trimmed.isEmpty, !trimmed.hasPrefix("#") {
-                if let key = topLevelBareKey(from: trimmed), !seen.insert(key).inserted {
-                    throw IntegrationPatcherError.invalidTOML("duplicate top-level key '\(key)'")
-                }
-            }
-
-            cursor = lineEnd < content.endIndex ? content.index(after: lineEnd) : content.endIndex
-        }
-    }
-
-    private static func topLevelBareKey(from trimmedLine: String) -> String? {
-        guard let equals = trimmedLine.firstIndex(of: "=") else {
-            return nil
-        }
-        let keyPart = trimmedLine[..<equals].trimmingCharacters(in: .whitespaces)
-        guard !keyPart.isEmpty else {
-            return nil
-        }
-        // TOML bare keys: ASCII letters, digits, underscore, dash. Dot is allowed for
-        // dotted keys (e.g. `apple.color = "red"`). Quoted keys are intentionally
-        // ignored here — they're rare at top level and don't collide with the bare
-        // keys we care about (e.g. `notify`).
-        guard keyPart.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "." }) else {
-            return nil
-        }
-        return keyPart
-    }
-
-    private static func validateNotifyAssignment(_ text: String) throws {
-        guard let equals = text.firstIndex(of: "=") else {
-            throw IntegrationPatcherError.invalidTOML("notify assignment is missing '='")
-        }
-
-        let rhs = text[text.index(after: equals)...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard rhs.hasPrefix("[") else {
-            throw IntegrationPatcherError.invalidTOML("notify assignment must be an array")
-        }
-
-        try validateNotifyArrayRemainder(String(rhs))
-    }
-
-    private static func validateNotifyArrayRemainder(_ raw: String) throws {
-        guard let closingBracket = tomlArrayClosingBracket(in: raw) else {
-            throw IntegrationPatcherError.invalidTOML("notify array must be closed")
-        }
-
-        let remainderStart = raw.index(after: closingBracket)
-        var cursor = remainderStart
-        while cursor < raw.endIndex {
-            let character = raw[cursor]
-            if character == "#" {
-                return
-            }
-            guard character.isWhitespace else {
-                throw IntegrationPatcherError.invalidTOML("notify assignment has trailing content after array")
-            }
-            cursor = raw.index(after: cursor)
-        }
-    }
-
-    private static func ownedBlockRanges(in content: String) throws -> [Range<String.Index>] {
-        let ranges = try ownedBlockRanges(
-            in: content,
-            beginMarker: beginMarker,
-            endMarker: endMarker
-        )
-
-        return mergedRanges(ranges.sorted { $0.lowerBound < $1.lowerBound })
-    }
-
-    private static func mergedRanges(_ ranges: [Range<String.Index>]) -> [Range<String.Index>] {
-        var merged: [Range<String.Index>] = []
-
-        for range in ranges {
-            guard let last = merged.last else {
-                merged.append(range)
                 continue
             }
 
-            if range.lowerBound <= last.upperBound {
-                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
-            } else {
-                merged.append(range)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") {
+                return false
+            }
+            if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                continue
+            }
+
+            let compact = trimmed.filter { !$0.isWhitespace }
+            if compact.hasPrefix("notify=") || compact.hasPrefix("\"notify\"=") || compact.hasPrefix("'notify'=") {
+                return true
+            }
+
+            for delimiter in ["\"\"\"", "'''"] where occurrences(of: delimiter, in: line) % 2 == 1 {
+                multilineDelimiter = delimiter
+                break
             }
         }
-
-        return merged
+        return false
     }
 
-    private static func ownedBlockRanges(
-        in content: String,
-        beginMarker: String,
-        endMarker: String
-    ) throws -> [Range<String.Index>] {
-        let begins = lineRanges(equalTo: beginMarker, in: content)
-        let ends = endMarkerRanges(in: content, endMarker: endMarker)
-        guard begins.count == ends.count else {
-            throw IntegrationPatcherError.invalidTOML("owned block markers are unbalanced")
-        }
-
-        var ranges: [Range<String.Index>] = []
-        var endCursor = ends.startIndex
-
-        for begin in begins {
-            while endCursor < ends.endIndex, ends[endCursor].lowerBound < begin.upperBound {
-                throw IntegrationPatcherError.invalidTOML("owned block markers are misordered")
-            }
-
-            guard endCursor < ends.endIndex else {
-                throw IntegrationPatcherError.invalidTOML("owned block is missing an end marker")
-            }
-
-            let end = ends[endCursor]
-            if begins.contains(where: { $0.lowerBound > begin.lowerBound && $0.lowerBound < end.lowerBound }) {
-                throw IntegrationPatcherError.invalidTOML("owned block markers are nested")
-            }
-
-            ranges.append(begin.lowerBound..<end.upperBound)
-            endCursor = ends.index(after: endCursor)
-        }
-
-        return ranges
-    }
-
-    private static func endMarkerRanges(in content: String, endMarker: String) -> [Range<String.Index>] {
-        var ranges: [Range<String.Index>] = []
-        var cursor = content.startIndex
-
-        while cursor < content.endIndex {
-            let lineEnd = content[cursor...].firstIndex(of: "\n") ?? content.endIndex
-            let rangeEnd = lineEnd < content.endIndex ? content.index(after: lineEnd) : lineEnd
-            let rawLine = content[cursor..<lineEnd]
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
-
-            if line == endMarker {
-                ranges.append(cursor..<rangeEnd)
-            } else if line.hasPrefix(endMarker) {
-                let suffix = line.dropFirst(endMarker.count)
-                if suffix.first == "[",
-                   let markerRange = rawLine.range(of: endMarker),
-                   rawLine[..<markerRange.lowerBound].allSatisfy({ $0.isWhitespace }) {
-                    ranges.append(cursor..<markerRange.upperBound)
-                }
-            }
-
-            cursor = rangeEnd
-        }
-
-        return ranges
+    private static func occurrences(of needle: String, in haystack: String) -> Int {
+        haystack.components(separatedBy: needle).count - 1
     }
 }
 
 public enum IntegrationConfigWriter {
+    public static let backupsToKeep = 3
+
+    /// Writes the plan's data. Empty data means "delete the file".
     public static func write(_ plan: IntegrationPatchPlan, to url: URL, fileManager: FileManager = .default) throws {
-        if plan.backupRequired, fileManager.fileExists(atPath: url.path) {
-            let backupURL = url.deletingLastPathComponent()
-                .appendingPathComponent("\(url.lastPathComponent).agentwake-backup.\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString)")
-            try fileManager.copyItem(at: url, to: backupURL)
+        // Follow a symlinked dotfile to the file it points at, so the link survives.
+        let target = url.resolvingSymlinksInPath()
+        let exists = fileManager.fileExists(atPath: target.path)
+
+        if plan.backupRequired, exists {
+            let backupURL = target.deletingLastPathComponent().appendingPathComponent(
+                "\(target.lastPathComponent).agentwake-backup.\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString)"
+            )
+            try fileManager.copyItem(at: target, to: backupURL)
+            pruneBackups(of: target, fileManager: fileManager)
         }
 
-        try AtomicFileWriter.write(plan.patchedData, to: url, fileManager: fileManager)
+        if plan.patchedData.isEmpty, plan.operation == .remove {
+            if exists {
+                try fileManager.removeItem(at: target)
+            }
+            return
+        }
+
+        try AtomicFileWriter.write(plan.patchedData, to: target, fileManager: fileManager)
+    }
+
+    /// Keeps the newest few backups of `target` and deletes the rest.
+    static func pruneBackups(of target: URL, fileManager: FileManager = .default) {
+        let directory = target.deletingLastPathComponent()
+        let prefix = "\(target.lastPathComponent).agentwake-backup."
+        guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else {
+            return
+        }
+
+        var backups: [(name: String, stamp: Int)] = []
+        for name in names where name.hasPrefix(prefix) {
+            let stampText = name.dropFirst(prefix.count).split(separator: ".").first.map(String.init) ?? ""
+            backups.append((name, Int(stampText) ?? 0))
+        }
+        backups.sort { lhs, rhs in
+            if lhs.stamp == rhs.stamp {
+                return lhs.name > rhs.name
+            }
+            return lhs.stamp > rhs.stamp
+        }
+
+        for backup in backups.dropFirst(backupsToKeep) {
+            try? fileManager.removeItem(at: directory.appendingPathComponent(backup.name))
+        }
     }
 }
 
 private func shellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-}
-
-private func tomlArray(_ values: [String]) -> String {
-    "[" + values.map(tomlString).joined(separator: ", ") + "]"
-}
-
-private func tomlString(_ value: String) -> String {
-    let escaped = value
-        .replacingOccurrences(of: "\\", with: "\\\\")
-        .replacingOccurrences(of: "\"", with: "\\\"")
-    return "\"\(escaped)\""
-}
-
-private func codableStringArrayBase64(_ values: [String]) -> String? {
-    guard let data = try? JSONEncoder().encode(values) else {
-        return nil
-    }
-
-    return data.base64EncodedString()
-}
-
-private func parseTomlStringArray(_ raw: String) -> [String]? {
-    var values: [String] = []
-    var current = ""
-    var stringDelimiter: Character?
-    var escaped = false
-    var hasOpenedArray = false
-    var inComment = false
-
-    for character in raw {
-        if inComment {
-            if character == "\n" {
-                inComment = false
-            }
-            continue
-        }
-
-        if !hasOpenedArray {
-            guard character == "[" else {
-                continue
-            }
-            hasOpenedArray = true
-            continue
-        }
-
-        if let delimiter = stringDelimiter {
-            if escaped {
-                current.append(character)
-                escaped = false
-                continue
-            }
-
-            if delimiter == "\"" && character == "\\" {
-                escaped = true
-                continue
-            }
-
-            if character == delimiter {
-                values.append(current)
-                current = ""
-                stringDelimiter = nil
-                continue
-            }
-
-            current.append(character)
-            continue
-        }
-
-        if character == "#" {
-            inComment = true
-            continue
-        }
-
-        if character == "\"" || character == "'" {
-            stringDelimiter = character
-            continue
-        }
-
-        if character == "]" {
-            return values
-        }
-    }
-
-    return nil
-}
-
-private func tomlArrayClosingBracket(in raw: String) -> String.Index? {
-    var cursor = raw.startIndex
-    var stringDelimiter: Character?
-    var escaped = false
-    var hasOpenedArray = false
-    var bracketDepth = 0
-    var inComment = false
-
-    while cursor < raw.endIndex {
-        let character = raw[cursor]
-
-        if inComment {
-            if character == "\n" {
-                inComment = false
-            }
-        } else if let delimiter = stringDelimiter {
-            if escaped {
-                escaped = false
-            } else if delimiter == "\"" && character == "\\" {
-                escaped = true
-            } else if character == delimiter {
-                stringDelimiter = nil
-            }
-        } else if !hasOpenedArray {
-            if character.isWhitespace {
-                cursor = raw.index(after: cursor)
-                continue
-            }
-
-            guard character == "[" else {
-                return nil
-            }
-
-            hasOpenedArray = true
-            bracketDepth = 1
-        } else if character == "#" {
-            inComment = true
-        } else if character == "\"" || character == "'" {
-            stringDelimiter = character
-        } else if character == "[" {
-            bracketDepth += 1
-        } else if character == "]" {
-            bracketDepth -= 1
-            if bracketDepth == 0 {
-                return cursor
-            }
-        }
-
-        cursor = raw.index(after: cursor)
-    }
-
-    return nil
-}
-
-private func notifyAssignmentEnd(startingAt start: String.Index, in content: String) -> String.Index {
-    var cursor = start
-    var bracketDepth = 0
-    var stringDelimiter: Character?
-    var escaped = false
-    var sawArray = false
-    var inComment = false
-
-    while cursor < content.endIndex {
-        let character = content[cursor]
-
-        if inComment {
-            if character == "\n" {
-                inComment = false
-            }
-        } else if let delimiter = stringDelimiter {
-            if escaped {
-                escaped = false
-            } else if delimiter == "\"" && character == "\\" {
-                escaped = true
-            } else if character == delimiter {
-                stringDelimiter = nil
-            }
-        } else if character == "\"" || character == "'" {
-            stringDelimiter = character
-        } else if character == "#" {
-            inComment = true
-        } else if character == "[" {
-            bracketDepth += 1
-            sawArray = true
-        } else if character == "]" {
-            bracketDepth = max(0, bracketDepth - 1)
-            if sawArray && bracketDepth == 0 {
-                let lineEnd = content[cursor...].firstIndex(of: "\n") ?? content.endIndex
-                return lineEnd < content.endIndex ? content.index(after: lineEnd) : lineEnd
-            }
-        } else if character == "\n", !sawArray {
-            return content.index(after: cursor)
-        }
-
-        cursor = content.index(after: cursor)
-    }
-
-    return content.endIndex
-}
-
-private func lineRanges(equalTo marker: String, in content: String) -> [Range<String.Index>] {
-    var ranges: [Range<String.Index>] = []
-    var cursor = content.startIndex
-
-    while cursor < content.endIndex {
-        let lineEnd = content[cursor...].firstIndex(of: "\n") ?? content.endIndex
-        let rangeEnd = lineEnd < content.endIndex ? content.index(after: lineEnd) : lineEnd
-        let line = String(content[cursor..<lineEnd]).trimmingCharacters(in: .whitespaces)
-        if line == marker {
-            ranges.append(cursor..<rangeEnd)
-        }
-        cursor = rangeEnd
-    }
-
-    return ranges
-}
-
-private func utf8String(from data: Data) throws -> String {
-    guard !data.isEmpty else {
-        return ""
-    }
-
-    guard let content = String(data: data, encoding: .utf8) else {
-        throw IntegrationPatcherError.invalidEncoding
-    }
-
-    return content
-}
-
-private func ensureTrailingNewline(_ value: String) -> String {
-    value.hasSuffix("\n") ? value : value + "\n"
 }

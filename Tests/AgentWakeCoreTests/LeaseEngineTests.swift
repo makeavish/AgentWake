@@ -1,0 +1,374 @@
+import Foundation
+import Testing
+@testable import AgentWakeCore
+
+/// The rules that decide whether the Mac is held awake.
+struct LeaseEngineTests {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let agentProcess = ProcessRef(pid: 4242, startTime: Date(timeIntervalSince1970: 1_799_990_000))
+
+    private func at(_ seconds: TimeInterval) -> Date {
+        start.addingTimeInterval(seconds)
+    }
+
+    private func event(
+        _ kind: HookAdapterEventKind,
+        agent: AgentKind = .claudeCode,
+        session: String? = "session-1",
+        turn: String? = "turn-1",
+        subagent: String? = nil,
+        ancestry: [ProcessRef]? = nil,
+        backgroundAgents: Int? = nil,
+        backgroundOther: Int? = nil
+    ) -> HookAdapterEvent {
+        HookAdapterEvent(
+            agent: agent,
+            host: agent.rawValue,
+            event: kind,
+            integrationSessionId: session,
+            turnID: turn,
+            subagentID: subagent,
+            ancestry: ancestry ?? [agentProcess],
+            backgroundAgentTasks: backgroundAgents,
+            backgroundOtherTasks: backgroundOther
+        )
+    }
+
+    private func holds(_ engine: LeaseEngine, _ seconds: TimeInterval) -> Bool {
+        engine.aggregateHoldState(at: at(seconds)).shouldHold
+    }
+
+    // MARK: - A turn is a lease
+
+    @Test func anOpenSessionIsNotWork() {
+        let engine = LeaseEngine()
+        engine.apply(event(.sessionStarted, turn: nil), at: at(0))
+        engine.refresh(at: at(48 * 3600))
+        #expect(!holds(engine, 48 * 3600))
+    }
+
+    @Test func aPromptOpensTheLeaseAndStopClosesIt() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        #expect(holds(engine, 1))
+        engine.apply(event(.toolStarted), at: at(30))
+        engine.apply(event(.toolFinishedContinuing), at: at(40))
+        #expect(holds(engine, 41))
+        engine.apply(event(.turnFinished), at: at(60))
+        #expect(!holds(engine, 60))
+    }
+
+    @Test func silenceIsNotAnEndSignal() {
+        // A model can think for minutes without firing a hook. The old 90-second
+        // rule dropped the hold here.
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        let busy = ProcessEvidence(cpuSecondsInWindow: 3, windowSeconds: 300)
+        for minute in stride(from: 1, through: 240, by: 1) {
+            engine.refresh(at: at(Double(minute) * 60)) { _ in busy }
+        }
+        #expect(holds(engine, 240 * 60))
+    }
+
+    @Test func aTurnEndsWithoutStopOnlyWhenTheAgentIsAlsoQuiet() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        let quiet = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300)
+
+        engine.refresh(at: at(29 * 60)) { _ in quiet }
+        #expect(holds(engine, 29 * 60), "quiet but not for long enough")
+        engine.refresh(at: at(31 * 60)) { _ in quiet }
+        #expect(!holds(engine, 31 * 60))
+        #expect(engine.sessions.first?.lastCloseReason == .stale)
+    }
+
+    @Test func aToolStillRunningKeepsASilentTurnOpen() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.toolStarted), at: at(10))
+        // A child process started after the last hook is the tool call itself,
+        // however little CPU it uses. `sleep 3600` is still work in flight.
+        let toolRunning = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: at(11))
+        engine.refresh(at: at(3 * 3600)) { _ in toolRunning }
+        #expect(holds(engine, 3 * 3600))
+
+        // Long-lived children that predate the turn (MCP servers) do not count.
+        let onlyOldChildren = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: at(-600))
+        engine.refresh(at: at(3 * 3600 + 1)) { _ in onlyOldChildren }
+        #expect(!holds(engine, 3 * 3600 + 1))
+    }
+
+    @Test func withoutProcessEvidenceALongerWindowApplies() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, ancestry: []), at: at(0))
+        engine.refresh(at: at(90 * 60))
+        #expect(holds(engine, 90 * 60))
+        engine.refresh(at: at(121 * 60))
+        #expect(!holds(engine, 121 * 60))
+    }
+
+    @Test func noTurnOutlivesTheCeiling() {
+        let engine = LeaseEngine(policy: LeasePolicy(maxTurnAge: 3600))
+        engine.apply(event(.turnStarted), at: at(0))
+        let busy = ProcessEvidence(cpuSecondsInWindow: 9, windowSeconds: 300)
+        engine.refresh(at: at(3599)) { _ in busy }
+        #expect(holds(engine, 3599))
+        engine.refresh(at: at(3601)) { _ in busy }
+        #expect(!holds(engine, 3601))
+    }
+
+    // MARK: - Identity
+
+    @Test func oneSessionsStopDoesNotReleaseAnother() {
+        // Two Codex threads share one process. Completing one used to release both.
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, agent: .codexCLI, session: "thread-A", turn: "turn-A"), at: at(0))
+        engine.apply(event(.turnStarted, agent: .codexCLI, session: "thread-B", turn: "turn-B"), at: at(1))
+        engine.apply(event(.turnFinished, agent: .codexCLI, session: "thread-A", turn: "turn-A"), at: at(2))
+        #expect(holds(engine, 3), "thread B is still working")
+        #expect(engine.aggregateHoldState(at: at(3)).heldSessionIDs.count == 1)
+        engine.apply(event(.turnFinished, agent: .codexCLI, session: "thread-B", turn: "turn-B"), at: at(4))
+        #expect(!holds(engine, 5))
+    }
+
+    @Test func aLateCompletionForAnOldTurnDoesNotEndTheNewOne() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, agent: .codexCLI, session: nil, turn: "turn-A"), at: at(0))
+        engine.apply(event(.turnFinished, agent: .codexCLI, session: nil, turn: "turn-A"), at: at(5))
+        engine.apply(event(.turnStarted, agent: .codexCLI, session: nil, turn: "turn-B"), at: at(6))
+        // Codex's legacy notify repeats the completion for turn A, naming only the turn.
+        engine.apply(event(.turnFinished, agent: .codexCLI, session: nil, turn: "turn-A", ancestry: []), at: at(7))
+        #expect(holds(engine, 8))
+    }
+
+    @Test func aLateToolEventCannotReopenAFinishedTurn() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.turnFinished), at: at(10))
+        engine.apply(event(.toolFinishedContinuing), at: at(11))
+        engine.apply(event(.toolStarted), at: at(500))
+        #expect(!holds(engine, 501))
+    }
+
+    @Test func aLateToolEventWithoutATurnIdIsIgnoredJustAfterAStop() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, turn: nil), at: at(0))
+        engine.apply(event(.turnFinished, turn: nil), at: at(10))
+        engine.apply(event(.toolFinishedContinuing, turn: nil), at: at(12))
+        #expect(!holds(engine, 13))
+    }
+
+    @Test func aRepeatedCompletionIsHarmless() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.turnFinished), at: at(10))
+        engine.apply(event(.turnFinished), at: at(11))
+        #expect(!holds(engine, 12))
+        engine.apply(event(.turnStarted, turn: "turn-2"), at: at(20))
+        #expect(holds(engine, 21), "the next turn in the same session holds again")
+    }
+
+    @Test func aTurnAlreadyRunningWhenTheAppStartsIsPickedUp() {
+        // The app missed the prompt. The first tool event for an unseen turn opens the lease.
+        let engine = LeaseEngine()
+        engine.apply(event(.toolStarted, turn: "turn-in-flight"), at: at(0))
+        #expect(holds(engine, 1))
+        engine.apply(event(.turnFinished, turn: "turn-in-flight"), at: at(5))
+        #expect(!holds(engine, 6))
+    }
+
+    @Test func aNewPromptReplacesATurnThatNeverGotItsEndSignal() {
+        // Esc sends no Stop. The next prompt must not leave the old turn open forever.
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, turn: "turn-1"), at: at(0))
+        engine.apply(event(.turnStarted, turn: "turn-2"), at: at(60))
+        #expect(engine.sessions.first?.turns.keys.sorted() == ["turn-2"])
+        engine.apply(event(.turnFinished, turn: "turn-2"), at: at(90))
+        #expect(!holds(engine, 91))
+    }
+
+    // MARK: - End signals
+
+    @Test func failureInterruptIdleAndSessionEndAllRelease() {
+        for kind in [HookAdapterEventKind.turnFailed, .turnInterrupted, .sessionIdle, .sessionFinished] {
+            let engine = LeaseEngine()
+            engine.apply(event(.turnStarted), at: at(0))
+            engine.apply(event(kind), at: at(10))
+            #expect(!holds(engine, 11), "\(kind) should release")
+        }
+    }
+
+    @Test func aConfirmedAgentProcessExitingReleasesAtOnce() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.toolStarted), at: at(1))
+        #expect(engine.sessions.first?.processConfirmed == true)
+        engine.processExited(agentProcess, at: at(2))
+        #expect(!holds(engine, 3))
+        #expect(engine.sessions.first?.lastCloseReason == .processExited)
+    }
+
+    // MARK: - Finding the agent process without knowing its name
+
+    @Test func theAgentIsTheNearestAncestorEveryHookShares() {
+        let wrapperOne = ProcessRef(pid: 9001, startTime: at(0))
+        let wrapperTwo = ProcessRef(pid: 9002, startTime: at(1))
+        let terminal = ProcessRef(pid: 100, startTime: at(-9999))
+        let engine = LeaseEngine()
+
+        engine.apply(event(.turnStarted, ancestry: [wrapperOne, agentProcess, terminal]), at: at(0))
+        #expect(engine.sessions.first?.process == wrapperOne, "first guess")
+        #expect(engine.sessions.first?.processConfirmed == false)
+
+        engine.apply(event(.toolStarted, ancestry: [wrapperTwo, agentProcess, terminal]), at: at(1))
+        #expect(engine.sessions.first?.process == agentProcess)
+        #expect(engine.sessions.first?.processConfirmed == true)
+        #expect(engine.watchedProcesses == [agentProcess])
+    }
+
+    @Test func anUnconfirmedFirstGuessExitingDoesNotEndTheTurn() {
+        let wrapper = ProcessRef(pid: 9001, startTime: at(0))
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, ancestry: [wrapper, agentProcess]), at: at(0))
+        engine.processExited(wrapper, at: at(1)) { $0 == agentProcess }
+        #expect(holds(engine, 2))
+        #expect(engine.sessions.first?.process == agentProcess)
+
+        engine.processExited(agentProcess, at: at(3)) { _ in false }
+        #expect(!holds(engine, 4))
+    }
+
+    @Test func aReusedPidIsNotMistakenForTheSameProcess() {
+        let reused = ProcessRef(pid: agentProcess.pid, startTime: at(5000))
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.toolStarted, ancestry: [reused]), at: at(5001))
+        #expect(engine.sessions.first?.process == reused)
+        #expect(engine.sessions.first?.processConfirmed == false, "a different process tree starts again from a guess")
+    }
+
+    // MARK: - Waiting on the user
+
+    @Test func waitingHoldsForAGracePeriodThenReleasesUntilWorkResumes() {
+        let engine = LeaseEngine(policy: LeasePolicy(waitingGrace: 600))
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.waitingForUser), at: at(10))
+        #expect(holds(engine, 300))
+        #expect(engine.activity(of: engine.sessions[0], at: at(300)) == .waitingForUser)
+        #expect(!holds(engine, 700))
+        #expect(engine.activity(of: engine.sessions[0], at: at(700)) == .waitingReleased)
+
+        engine.apply(event(.toolFinishedContinuing), at: at(800))
+        #expect(holds(engine, 801), "the user answered and the turn carried on")
+    }
+
+    @Test func anApprovedToolThatRunsQuietlyCountsAsWorkAgain() {
+        // After the user approves, no hook fires until the tool finishes.
+        let engine = LeaseEngine(policy: LeasePolicy(waitingGrace: 600))
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.waitingForUser), at: at(10))
+        let toolStarted = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: at(20))
+        engine.refresh(at: at(30)) { _ in toolStarted }
+        #expect(holds(engine, 3000))
+    }
+
+    // MARK: - Work that continues after Stop
+
+    @Test func backgroundAgentsKeepTheSessionHeldAfterStop() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.turnFinished, backgroundAgents: 1, backgroundOther: 0), at: at(10))
+        #expect(holds(engine, 600))
+        #expect(engine.activity(of: engine.sessions[0], at: at(600)) == .backgroundWork)
+
+        // The background agent reports back, which starts a new turn that then ends clean.
+        engine.apply(event(.turnStarted, turn: "turn-2"), at: at(700))
+        engine.apply(event(.turnFinished, turn: "turn-2", backgroundAgents: 0, backgroundOther: 0), at: at(710))
+        #expect(!holds(engine, 711))
+    }
+
+    @Test func aBackgroundShellAloneHoldsOnlyBriefly() {
+        // A dev server left running is not a reason to stay awake all night.
+        let engine = LeaseEngine(policy: LeasePolicy(backgroundShellGrace: 1800))
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.turnFinished, backgroundAgents: 0, backgroundOther: 1), at: at(10))
+        engine.refresh(at: at(1000))
+        #expect(holds(engine, 1000))
+        engine.refresh(at: at(1900))
+        #expect(!holds(engine, 1900))
+    }
+
+    @Test func aSubagentKeepsTheHoldAfterItsParentStops() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.apply(event(.subagentStarted, subagent: "agent-1"), at: at(5))
+        engine.apply(event(.turnFinished), at: at(10))
+        #expect(holds(engine, 11))
+        engine.apply(event(.subagentFinished, subagent: "agent-1"), at: at(60))
+        #expect(!holds(engine, 61))
+
+        // An end event for a subagent we never saw start (Claude's internal agents) is ignored.
+        engine.apply(event(.subagentFinished, subagent: "unknown"), at: at(70))
+        #expect(!holds(engine, 71))
+    }
+
+    // MARK: - User controls
+
+    @Test func releaseNowEndsEveryHoldUntilANewTurn() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+        engine.holdWhileOpen(agent: .codexCLI, process: ProcessRef(pid: 7, startTime: at(-5)), at: at(1))
+        engine.releaseAll(at: at(10))
+        #expect(!holds(engine, 11))
+
+        engine.apply(event(.toolStarted), at: at(20))
+        #expect(!holds(engine, 21), "the released turn stays released")
+        engine.apply(event(.turnStarted, turn: "turn-2"), at: at(30))
+        #expect(holds(engine, 31))
+    }
+
+    @Test func holdWhileOpenLastsUntilTheProcessExits() {
+        let process = ProcessRef(pid: 7, startTime: at(-5))
+        let engine = LeaseEngine()
+        #expect(engine.holdWhileOpen(agent: .codexCLI, process: process, at: at(0)))
+        #expect(!engine.holdWhileOpen(agent: .codexCLI, process: process, at: at(1)), "already held")
+        engine.refresh(at: at(72 * 3600))
+        #expect(holds(engine, 72 * 3600))
+        engine.processExited(process, at: at(72 * 3600 + 1))
+        #expect(!holds(engine, 72 * 3600 + 2))
+    }
+
+    @Test func pauseKeepAwakeAndSafetyCutoffTakePrecedence() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted), at: at(0))
+
+        engine.pauseAll(until: at(100))
+        #expect(engine.aggregateHoldState(at: at(50)).isPaused)
+        #expect(!holds(engine, 50))
+        engine.clearPauseAll()
+        #expect(holds(engine, 51))
+
+        engine.setSafetyCutoffActive(true)
+        #expect(engine.aggregateHoldState(at: at(52)).isSafetyCutoffActive)
+        #expect(!holds(engine, 52))
+        engine.setSafetyCutoffActive(false)
+
+        engine.apply(event(.turnFinished), at: at(60))
+        engine.applyManualOverrides([ManualOverride(id: "k", kind: ManualOverrideKind.keepAwake.rawValue, expiresAt: at(200))], at: at(61))
+        #expect(engine.aggregateHoldState(at: at(62)).isManuallyKeepingAwake)
+        engine.refresh(at: at(201))
+        #expect(!holds(engine, 201))
+    }
+
+    @Test func finishedSessionsAreForgottenAfterAWhile() {
+        let engine = LeaseEngine(policy: LeasePolicy(idleSessionRetention: 600))
+        for index in 0..<200 {
+            engine.apply(event(.turnStarted, session: "s-\(index)", turn: "t"), at: at(Double(index)))
+            engine.apply(event(.turnFinished, session: "s-\(index)", turn: "t"), at: at(Double(index) + 0.5))
+        }
+        engine.refresh(at: at(100))
+        #expect(engine.sessions.count == 200, "recently finished sessions are kept so late events stay closed")
+        engine.refresh(at: at(5000))
+        #expect(engine.sessions.isEmpty)
+    }
+}
