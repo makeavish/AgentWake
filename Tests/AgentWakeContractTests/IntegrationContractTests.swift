@@ -51,6 +51,7 @@ struct IntegrationContractTests {
         )
         #expect(event.turnID == "p-1")
         #expect(event.subagentID == "agent-7")
+        #expect(event.toolID == "t")
         #expect(event.ancestry == [ProcessRef(pid: 500), ProcessRef(pid: 400)])
         #expect(event.occurredAt != nil)
     }
@@ -456,7 +457,8 @@ struct IntegrationContractTests {
         let home = directory.appendingPathComponent("home")
         try FileManager.default.createDirectory(at: dotfiles, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let real = dotfiles.appendingPathComponent("hooks.json")
+        // Dotfile managers often store the file under another name.
+        let real = dotfiles.appendingPathComponent("codex-hooks")
         let link = home.appendingPathComponent("hooks.json")
         try Data("{}".utf8).write(to: real)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
@@ -469,7 +471,7 @@ struct IntegrationContractTests {
         try IntegrationConfigWriter.write(try patcher.removalPlan(currentData: try Data(contentsOf: link)), to: link)
 
         #expect(FileManager.default.fileExists(atPath: real.path), "the file the link points at is kept")
-        #expect(!String(decoding: try Data(contentsOf: real), as: UTF8.self).contains("AgentWakeHookAdapter"))
+        #expect(String(decoding: try Data(contentsOf: real), as: UTF8.self) == "{}\n", "still a JSON document")
 
         try IntegrationConfigWriter.write(
             try patcher.installPlan(currentData: try Data(contentsOf: link), adapterPath: adapterPath),

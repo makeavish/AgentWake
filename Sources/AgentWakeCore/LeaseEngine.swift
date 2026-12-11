@@ -104,11 +104,17 @@ public struct TurnLease: Equatable, Sendable {
     public var openedAt: Date
     public var lastActivityAt: Date
     public var state: TurnLeaseState
-    /// Tools reported as started and not yet as finished, and when the first
-    /// of them started. A turn waiting on a tool is not abandoned while the
+    /// Tools reported as started and not yet as finished, by tool id, with
+    /// when each started. A turn waiting on a tool is not abandoned while the
     /// tool's process is alive, however long ago other activity moved on.
-    public var toolsOutstanding = 0
-    public var toolOutstandingSince: Date?
+    public var outstandingTools: [String: Date] = [:]
+    /// Tools whose finish was read before their start. Start and finish hooks
+    /// of a quick tool run at the same time and can land in either order.
+    var toolsFinishedFirst: [String] = []
+
+    public var toolOutstandingSince: Date? {
+        outstandingTools.values.min()
+    }
 }
 
 public struct BackgroundHold: Equatable, Sendable {
@@ -156,6 +162,8 @@ public struct SessionLease: Equatable, Identifiable, Sendable {
     /// Closed turns that later work may reopen, with the time that work must
     /// come after. A turn missing from here stays closed.
     var reopenableAfter: [String: Date] = [:]
+    /// The latest hook time seen from this session.
+    var newestEventTime: Date?
 
     public var hasOpenWork: Bool {
         !turns.isEmpty || !subagents.isEmpty || background != nil || holdWhileOpen
@@ -234,7 +242,7 @@ public final class LeaseEngine {
                 isExplicitStart: false
             )
             if let key {
-                noteTool(event.event, in: key, at: index, eventTime: eventTime)
+                noteTool(event, in: key, at: index, eventTime: eventTime)
             }
 
         case .waitingForUser:
@@ -284,16 +292,21 @@ public final class LeaseEngine {
                 if event.event == .turnFinished, event.occurredAt != nil,
                    let after = sessions[index].reopenableAfter[turnID], eventTime >= after {
                     // A later `Stop` for the same turn. Work stamped before it
-                    // is over too, even if that work has yet to arrive, and
-                    // its count of background tasks is the current one.
+                    // is over too, even if that work has yet to arrive.
                     sessions[index].reopenableAfter[turnID] = eventTime
-                    applyBackgroundReport(event, at: index, now: now)
+                    if eventTime >= sessions[index].newestEventTime ?? eventTime {
+                        // Nothing newer has been seen from the session, so its
+                        // count of background tasks is the current one.
+                        sessions[index].newestEventTime = eventTime
+                        applyBackgroundReport(event, at: index, now: now)
+                    }
                 }
                 return
             }
 
             sessions[index].lastEventAt = now
             sessions[index].lastEventKind = event.event
+            sessions[index].newestEventTime = max(sessions[index].newestEventTime ?? eventTime, eventTime)
             if event.integrationSessionId?.isEmpty == false {
                 adoptAncestry(from: event, at: index)
             }
@@ -503,7 +516,8 @@ public final class LeaseEngine {
 
             for (subagentID, lastActivity) in sessions[index].subagents {
                 let silence = now.timeIntervalSince(lastActivity)
-                let quiet = isQuiet(processEvidence, since: lastActivity)
+                // A subagent's last event may be the start of a tool it is still running.
+                let quiet = isQuiet(processEvidence, since: lastActivity, toolSince: lastActivity)
                 let limit = quiet == true ? policy.staleAfter : policy.staleAfterWithoutEvidence
                 if quiet != false, silence >= limit {
                     sessions[index].subagents[subagentID] = nil
@@ -664,6 +678,8 @@ public final class LeaseEngine {
     }
 
     private func noteEvent(_ event: HookAdapterEvent, at index: Int, now: Date) {
+        let eventTime = min(event.occurredAt ?? now, now)
+        sessions[index].newestEventTime = max(sessions[index].newestEventTime ?? eventTime, eventTime)
         sessions[index].lastEventAt = now
         sessions[index].lastEventKind = event.event
         adoptAncestry(from: event, at: index)
@@ -791,20 +807,29 @@ public final class LeaseEngine {
         return Self.implicitTurnID
     }
 
-    private func noteTool(_ kind: HookAdapterEventKind, in key: String, at index: Int, eventTime: Date) {
+    /// Pairs a tool's start with its finish by tool id, in whichever order the
+    /// two hooks are read. Without an id, one unnamed tool is tracked.
+    private func noteTool(_ event: HookAdapterEvent, in key: String, at index: Int, eventTime: Date) {
         guard var turn = sessions[index].turns[key] else {
             return
         }
-        if kind == .toolStarted {
-            if turn.toolsOutstanding == 0 {
-                turn.toolOutstandingSince = eventTime
+        let toolID = event.toolID ?? ""
+        switch event.event {
+        case .toolStarted:
+            if let early = turn.toolsFinishedFirst.firstIndex(of: toolID) {
+                turn.toolsFinishedFirst.remove(at: early)
+            } else {
+                turn.outstandingTools[toolID] = eventTime
             }
-            turn.toolsOutstanding += 1
-        } else if kind == .toolFinishedContinuing || kind == .toolFailedContinuing {
-            turn.toolsOutstanding = max(0, turn.toolsOutstanding - 1)
-            if turn.toolsOutstanding == 0 {
-                turn.toolOutstandingSince = nil
+        case .toolFinishedContinuing, .toolFailedContinuing:
+            if turn.outstandingTools.removeValue(forKey: toolID) == nil, event.toolID != nil {
+                turn.toolsFinishedFirst.append(toolID)
+                if turn.toolsFinishedFirst.count > 32 {
+                    turn.toolsFinishedFirst.removeFirst()
+                }
             }
+        default:
+            break
         }
         sessions[index].turns[key] = turn
     }

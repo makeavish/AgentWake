@@ -110,9 +110,7 @@ public final class AgentWakeServices: @unchecked Sendable {
             try Self.enableClosedLidMode(controller: lidController, helperManager: helperManager, safetyMonitor: safetyMonitor)
         }
         let disableLidMode: () throws -> String = {
-            let message = try lidController.disarm()
-            safetyMonitor.evaluateSoon()
-            return message
+            try Self.disableClosedLidMode(controller: lidController, helperManager: helperManager, safetyMonitor: safetyMonitor)
         }
         let uninstall: (Bool, Bool, Bool, Date) throws -> [String] = { removeHelper, removeIntegrations, removeSettings, date in
             try Self.uninstall(
@@ -172,7 +170,7 @@ public final class AgentWakeServices: @unchecked Sendable {
                 try helperManager.repair()
             }, helperUninstallHandler: { _ in
                 // Never remove the helper while it may still be holding lid sleep off.
-                _ = try lidController.disarm()
+                _ = try disableLidMode()
                 return try helperManager.unregister()
             }, closedLidStatusProvider: {
                 lidController.statusMessage()
@@ -273,13 +271,11 @@ public final class AgentWakeServices: @unchecked Sendable {
 
     @discardableResult
     public func disableClosedLidMode() throws -> String {
-        try Self.restoreLidSleepLeftByOlderVersion(
+        try Self.disableClosedLidMode(
             controller: closedLidModeController,
-            helperManager: privilegedHelperManager
+            helperManager: privilegedHelperManager,
+            safetyMonitor: closedLidSafetyMonitor
         )
-        let message = try closedLidModeController.disarm()
-        closedLidSafetyMonitor.evaluateSoon()
-        return message
     }
 
     /// Removes what AgentWake installed. Stops at the first step that fails, so
@@ -334,6 +330,17 @@ public final class AgentWakeServices: @unchecked Sendable {
             throw ClosedLidModeError.releaseFailed("lid sleep is still disabled. Run: sudo pmset disablesleep \(value)")
         }
         return true
+    }
+
+    private static func disableClosedLidMode(
+        controller: ClosedLidModeController,
+        helperManager: any AgentWakePrivilegedHelperManaging,
+        safetyMonitor: ClosedLidSafetyMonitor
+    ) throws -> String {
+        try restoreLidSleepLeftByOlderVersion(controller: controller, helperManager: helperManager)
+        let message = try controller.disarm()
+        safetyMonitor.evaluateSoon()
+        return message
     }
 
     private static func enableClosedLidMode(

@@ -38,6 +38,8 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
     /// The agent's id for one turn within the session.
     public var turnID: String?
     public var subagentID: String?
+    /// The agent's id for one tool call, shared by its start and finish hooks.
+    public var toolID: String?
     /// Ancestors of the hook process, nearest first, with leading shells removed.
     public var ancestry: [ProcessRef]?
     /// Background agents still running when the turn ended.
@@ -58,6 +60,7 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         case integrationSessionId
         case turnID = "turnId"
         case subagentID = "subagentId"
+        case toolID = "toolId"
         case ancestry
         case backgroundAgentTasks
         case backgroundOtherTasks
@@ -76,6 +79,7 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         integrationSessionId: String? = nil,
         turnID: String? = nil,
         subagentID: String? = nil,
+        toolID: String? = nil,
         ancestry: [ProcessRef]? = nil,
         backgroundAgentTasks: Int? = nil,
         backgroundOtherTasks: Int? = nil,
@@ -92,6 +96,7 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         self.integrationSessionId = integrationSessionId
         self.turnID = turnID
         self.subagentID = subagentID
+        self.toolID = toolID
         self.ancestry = ancestry
         self.backgroundAgentTasks = backgroundAgentTasks
         self.backgroundOtherTasks = backgroundOtherTasks
@@ -190,6 +195,7 @@ public enum HookAdapterMapper {
             integrationSessionId: nonEmptyString(payload["session_id"]),
             turnID: nonEmptyString(payload["prompt_id"]),
             subagentID: nonEmptyString(payload["agent_id"]),
+            toolID: nonEmptyString(payload["tool_use_id"]),
             ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
             backgroundAgentTasks: backgroundAgentTasks,
             backgroundOtherTasks: backgroundOtherTasks,
@@ -262,6 +268,7 @@ public enum HookAdapterMapper {
             integrationSessionId: nonEmptyString(payload["session_id"]),
             turnID: nonEmptyString(payload["turn_id"]) ?? nonEmptyString(payload["turn-id"]),
             subagentID: nonEmptyString(payload["agent_id"]),
+            toolID: nonEmptyString(payload["tool_use_id"]),
             ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
             cwdHash: cwdHash(from: payload, salt: context.cwdHashSalt),
             occurredAt: context.now(),

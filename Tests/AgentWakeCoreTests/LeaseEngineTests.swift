@@ -17,6 +17,7 @@ struct LeaseEngineTests {
         session: String? = "session-1",
         turn: String? = "turn-1",
         subagent: String? = nil,
+        tool: String? = nil,
         ancestry: [ProcessRef]? = nil,
         backgroundAgents: Int? = nil,
         backgroundOther: Int? = nil,
@@ -29,6 +30,7 @@ struct LeaseEngineTests {
             integrationSessionId: session,
             turnID: turn,
             subagentID: subagent,
+            toolID: tool,
             ancestry: ancestry ?? [agentProcess],
             backgroundAgentTasks: backgroundAgents,
             backgroundOtherTasks: backgroundOther,
@@ -463,9 +465,9 @@ struct LeaseEngineTests {
         // minute later, long after A's process started.
         let engine = LeaseEngine()
         engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
-        engine.apply(event(.toolStarted, occurredAt: at(10)), at: at(10))
-        engine.apply(event(.toolStarted, occurredAt: at(11)), at: at(11))
-        engine.apply(event(.toolFinishedContinuing, occurredAt: at(70)), at: at(70))
+        engine.apply(event(.toolStarted, tool: "a", occurredAt: at(10)), at: at(10))
+        engine.apply(event(.toolStarted, tool: "b", occurredAt: at(11)), at: at(11))
+        engine.apply(event(.toolFinishedContinuing, tool: "b", occurredAt: at(70)), at: at(70))
         let toolAStillRunning = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: at(9.95))
         for minute in stride(from: 2, through: 90, by: 1) {
             engine.refresh(at: at(Double(minute) * 60)) { _ in toolAStillRunning }
@@ -473,9 +475,51 @@ struct LeaseEngineTests {
         #expect(holds(engine, 90 * 60))
 
         // Once A reports too, an old child no longer counts as a running tool.
-        engine.apply(event(.toolFinishedContinuing, occurredAt: at(91 * 60)), at: at(91 * 60))
+        engine.apply(event(.toolFinishedContinuing, tool: "a", occurredAt: at(91 * 60)), at: at(91 * 60))
         engine.refresh(at: at(125 * 60)) { _ in toolAStillRunning }
         #expect(!holds(engine, 125 * 60))
+    }
+
+    @Test func aQuickToolsHooksReadInEitherOrderDoNotDisturbASilentTool() {
+        // A quick tool's start and finish hooks run at the same time, so the
+        // finish can be read first.
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.toolStarted, tool: "a", occurredAt: at(10)), at: at(10))
+        engine.apply(event(.toolFinishedContinuing, tool: "b", occurredAt: at(60.02)), at: at(60.02))
+        engine.apply(event(.toolStarted, tool: "b", occurredAt: at(60.03)), at: at(60.03))
+        #expect(engine.sessions.first?.turns["turn-1"]?.outstandingTools.keys.sorted() == ["a"])
+
+        let toolAStillRunning = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: at(9.95))
+        for minute in stride(from: 1, through: 90, by: 1) {
+            engine.refresh(at: at(Double(minute) * 60)) { _ in toolAStillRunning }
+        }
+        #expect(holds(engine, 90 * 60))
+    }
+
+    @Test func aSubagentWaitingOnASilentToolAfterItsParentStoppedIsHeld() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.subagentStarted, subagent: "bg", occurredAt: at(5)), at: at(5))
+        engine.apply(event(.turnFinished, occurredAt: at(10)), at: at(10))
+        engine.apply(event(.toolStarted, subagent: "bg", tool: "a", occurredAt: at(30)), at: at(30.3))
+        let toolRunning = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: at(29.95))
+        for minute in stride(from: 1, through: 90, by: 1) {
+            engine.refresh(at: at(Double(minute) * 60)) { _ in toolRunning }
+        }
+        #expect(holds(engine, 90 * 60))
+    }
+
+    @Test func aLateStopFromAnOlderTurnDoesNotClearNewerBackgroundWork() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, turn: "A", occurredAt: at(0)), at: at(0))
+        engine.apply(event(.turnFinished, turn: "A", occurredAt: at(10)), at: at(10))
+        engine.apply(event(.turnStarted, turn: "B", occurredAt: at(20)), at: at(20))
+        engine.apply(event(.subagentStarted, turn: "B", subagent: "bg", occurredAt: at(21)), at: at(21))
+        engine.apply(event(.turnFinished, turn: "B", backgroundAgents: 1, occurredAt: at(25)), at: at(25))
+        // A's second Stop, from before B began, is only read now.
+        engine.apply(event(.turnFinished, turn: "A", backgroundAgents: 0, occurredAt: at(12)), at: at(26))
+        #expect(holds(engine, 27), "B's background agent is still running")
     }
 
     @Test func aChildFromBeforeThePromptIsNotARunningTool() {
