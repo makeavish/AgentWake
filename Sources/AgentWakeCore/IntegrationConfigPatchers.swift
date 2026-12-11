@@ -505,13 +505,42 @@ public struct CodexConfigPatcher {
                   let data = Data(base64Encoded: raw),
                   let restored = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .newlines),
                   !restored.trimmingCharacters(in: .whitespaces).isEmpty,
-                  // Never restore a command that would call back into AgentWake.
-                  !restored.contains("AgentWakeHookAdapter") else {
+                  // Never restore AgentWake's own wrapper. Another tool's command
+                  // is put back as it was, even if it forwards to AgentWake
+                  // further down: dropping it would switch that tool's
+                  // notification off.
+                  !notifyProgramIsAgentWake(restored) else {
                 return nil
             }
             return restored
         }
         return nil
+    }
+
+    /// Whether the program a `notify = [...]` line runs, its first string, is
+    /// AgentWake's adapter. A line that cannot be read is treated as AgentWake's
+    /// if it mentions the adapter at all.
+    private static func notifyProgramIsAgentWake(_ line: String) -> Bool {
+        guard let open = line.firstIndex(of: "["),
+              let quote = line[open...].firstIndex(where: { $0 == "\"" || $0 == "'" }) else {
+            return line.contains("AgentWakeHookAdapter")
+        }
+        let delimiter = line[quote]
+        var program = ""
+        var escaped = false
+        for character in line[line.index(after: quote)...] {
+            if escaped {
+                program.append(character)
+                escaped = false
+            } else if character == "\\", delimiter == "\"" {
+                escaped = true
+            } else if character == delimiter {
+                return program.contains("AgentWakeHookAdapter")
+            } else {
+                program.append(character)
+            }
+        }
+        return line.contains("AgentWakeHookAdapter")
     }
 
     /// Whether `notify` is assigned before the first table header, in any of

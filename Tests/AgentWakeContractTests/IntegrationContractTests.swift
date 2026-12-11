@@ -397,11 +397,29 @@ struct IntegrationContractTests {
         }
     }
 
-    @Test func legacyBlockRemovalDoesNotRestoreAWrapperThatCallsAgentWake() throws {
-        let recorded = Data(#"notify = ["/x/Sky", "--previous-notify", "[\"/Applications/AgentWake.app/Contents/MacOS/AgentWakeHookAdapter\"]"]"#.utf8).base64EncodedString()
+    @Test func legacyBlockRemovalRestoresAnotherToolsWrapperEvenIfItForwardsToAgentWake() throws {
+        // Seen on a real config: another tool wrapped AgentWake's notify, then
+        // AgentWake 0.3 wrapped that tool's. Removing AgentWake's wrapper must
+        // put the other tool's command back, not switch it off.
+        let other = #"notify = ["/x/Sky", "turn-ended", "--previous-notify", "[\"\\/Applications\\/AgentWake.app\\/Contents\\/MacOS\\/AgentWakeHookAdapter\",\"--mode\",\"codex-notify\"]"]"#
         let config = """
         # BEGIN com.agentwake.integration.codex-cli.v1
-        # agentwake-previous-notify-base64: \(recorded)
+        # agentwake-previous-notify-base64: \(Data(other.utf8).base64EncodedString())
+        notify = ["/Applications/AgentWake.app/Contents/MacOS/AgentWakeHookAdapter", "--mode", "codex-notify"]
+        # END com.agentwake.integration.codex-cli.v1
+        model = "x"
+        """
+        let text = String(decoding: try CodexConfigPatcher().removalPlan(currentData: Data(config.utf8)).patchedData, as: UTF8.self)
+        #expect(text.contains(other))
+        #expect(text.components(separatedBy: "notify =").count == 2, "exactly one notify line")
+        #expect(text.contains("model = \"x\""))
+    }
+
+    @Test func legacyBlockRemovalDoesNotRestoreAgentWakesOwnWrapper() throws {
+        let own = #"notify = ["/Applications/AgentWake.app/Contents/MacOS/AgentWakeHookAdapter", "--mode", "codex-notify", "--forward-notify", "abc"]"#
+        let config = """
+        # BEGIN com.agentwake.integration.codex-cli.v1
+        # agentwake-previous-notify-base64: \(Data(own.utf8).base64EncodedString())
         # END com.agentwake.integration.codex-cli.v1
         model = "x"
         """
