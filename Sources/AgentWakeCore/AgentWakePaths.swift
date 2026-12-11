@@ -7,9 +7,18 @@ public struct AgentWakePaths: Equatable, Sendable {
         self.applicationSupportDirectory = applicationSupportDirectory
     }
 
+    /// Set to run AgentWake against a different data directory, for development
+    /// and tests. The app, CLI and hook adapter all honour it.
+    public static let overrideEnvironmentKey = "AGENTWAKE_APP_SUPPORT_DIR"
+
     public static func defaultPaths(
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> AgentWakePaths {
+        if let override = environment[overrideEnvironmentKey], override.hasPrefix("/") {
+            return AgentWakePaths(applicationSupportDirectory: URL(fileURLWithPath: override, isDirectory: true))
+        }
+
         let directory = fileManager.homeDirectoryForCurrentUser
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Application Support", isDirectory: true)
@@ -44,6 +53,16 @@ public struct AgentWakePaths: Equatable, Sendable {
 
     public var cwdHashSaltURL: URL {
         applicationSupportDirectory.appendingPathComponent("cwd-hash-salt", isDirectory: false)
+    }
+
+    /// Where hooks drop events for the app to read.
+    public var eventSpoolDirectory: URL {
+        applicationSupportDirectory.appendingPathComponent("events", isDirectory: true)
+    }
+
+    /// Held for the life of the app so a second copy can tell it is not alone.
+    public var instanceLockURL: URL {
+        runtimeDirectory.appendingPathComponent("app.lock", isDirectory: false)
     }
 
     public var closedLidModeStateURL: URL {

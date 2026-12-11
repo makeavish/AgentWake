@@ -1,5 +1,7 @@
 # Power Validation
 
+> **Historical.** This records work done before v0.4. Parts of it describe code that has since been replaced; see [architecture.md](architecture.md) for how AgentWake works now.
+
 ## Normal Assertions
 
 AgentWake normal mode uses non-privileged IOPM assertions through `IOPMAssertionCreateWithName`.

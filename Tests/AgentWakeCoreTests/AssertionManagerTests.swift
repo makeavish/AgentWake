@@ -93,7 +93,7 @@ final class AssertionManagerTests: XCTestCase {
 }
 
 #else
-#error("This toolchain does not provide Testing or XCTest. Run `swift run AgentWakeCoreChecks` for portable checks.")
+#error("This toolchain does not provide Testing or XCTest. Run scripts/test.sh with a toolchain that has Swift Testing.")
 #endif
 
 #if canImport(Testing) || canImport(XCTest)
@@ -242,15 +242,14 @@ private func runControlRouterPauseAndReleaseReconcileAssertions() throws {
         HookAdapterEvent(
             agent: .codexCLI,
             host: "codex-cli",
-            event: .toolStarted,
-            pid: 41,
-            processStartTime: monitoredProcessStart,
-            integrationSessionId: "router-codex"
+            event: .turnStarted,
+            integrationSessionId: "router-codex",
+            turnID: "router-turn"
         ),
         at: current.addingTimeInterval(1)
     )
     manager.start()
-    try check(manager.snapshot.isHolding, "Expected process-backed session to hold assertions")
+    try check(manager.snapshot.isHolding, "Expected an open turn to hold assertions")
 
     _ = try router.route(.pause(duration: 60), receivedAt: current)
     try check(!manager.snapshot.isHolding, "Expected pause command to release assertions")

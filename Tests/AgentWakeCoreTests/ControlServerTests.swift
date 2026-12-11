@@ -109,7 +109,7 @@ final class ControlServerTests: XCTestCase {
 }
 
 #else
-#error("This toolchain does not provide Testing or XCTest. Run `swift run AgentWakeCoreChecks` for portable checks.")
+#error("This toolchain does not provide Testing or XCTest. Run scripts/test.sh with a toolchain that has Swift Testing.")
 #endif
 
 #if canImport(Testing) || canImport(XCTest)
@@ -254,7 +254,7 @@ private func runCLIParsesCommandsAndSendsThroughClient() throws {
     try check(client.commands.last == .protectDetectedSessions, "Expected protect detected command")
     _ = try cli.run(arguments: ["agentwake", "list"])
     try check(client.commands.last == .list, "Expected list command")
-    _ = try cli.run(arguments: ["agentwake", "add", "/usr/local/bin/agent"])
+    _ = try cli.run(arguments: ["agentwake", "add", "--experimental", "/usr/local/bin/agent"])
     try check(client.commands.last == .add(binary: "/usr/local/bin/agent"), "Expected add command")
     _ = try cli.run(arguments: ["agentwake", "integrations", "remove", "codex-cli"])
     try check(client.commands.last == .integrationsRemove(agentID: "codex-cli"), "Expected integrations remove command")
@@ -335,14 +335,14 @@ private func runControlRouterSurfacesHelperCommandOutcomes() throws {
     let defaultClosedLidDisable = try defaultRouter.route(.closedLidDisable, receivedAt: receivedAt)
     let defaultProtectDetected = try defaultRouter.route(.protectDetectedSessions, receivedAt: receivedAt)
 
-    try check(defaultStatus.message == ClosedLidModeAvailability.helperCommandMessage("status"), "Expected default helper status outcome")
-    try check(defaultEnable.message == ClosedLidModeAvailability.helperCommandMessage("enable"), "Expected default helper enable outcome")
-    try check(defaultDisable.message == ClosedLidModeAvailability.helperCommandMessage("disable"), "Expected default helper disable outcome")
-    try check(defaultRepair.message == ClosedLidModeAvailability.helperCommandMessage("repair"), "Expected default helper repair outcome")
-    try check(defaultUninstall.message == ClosedLidModeAvailability.helperCommandMessage("uninstall"), "Expected default helper uninstall outcome")
-    try check(defaultClosedLidStatus.message == ClosedLidModeAvailability.helperCommandMessage("status"), "Expected default closed-lid status outcome")
-    try check(defaultClosedLidEnable.message == ClosedLidModeAvailability.helperCommandMessage("enable"), "Expected default closed-lid enable outcome")
-    try check(defaultClosedLidDisable.message == ClosedLidModeAvailability.helperCommandMessage("disable"), "Expected default closed-lid disable outcome")
+    try check(defaultStatus.message == "Lid-Closed Awake is not available in this process.", "Expected default helper status outcome")
+    try check(defaultEnable.message == "Lid-Closed Awake is not available in this process.", "Expected default helper enable outcome")
+    try check(defaultDisable.message == "Lid-Closed Awake is not available in this process.", "Expected default helper disable outcome")
+    try check(defaultRepair.message == "Lid-Closed Awake is not available in this process.", "Expected default helper repair outcome")
+    try check(defaultUninstall.message == "Lid-Closed Awake is not available in this process.", "Expected default helper uninstall outcome")
+    try check(defaultClosedLidStatus.message == "Lid-Closed Awake is not available in this process.", "Expected default closed-lid status outcome")
+    try check(defaultClosedLidEnable.message == "Lid-Closed Awake is not available in this process.", "Expected default closed-lid enable outcome")
+    try check(defaultClosedLidDisable.message == "Lid-Closed Awake is not available in this process.", "Expected default closed-lid disable outcome")
     try check(defaultProtectDetected.message == "No detected sessions to protect", "Expected default protect-detected outcome")
 
     let router = DefaultControlCommandRouter(

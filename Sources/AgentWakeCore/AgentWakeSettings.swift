@@ -168,15 +168,18 @@ public struct IntegrationState: Codable, Equatable, Sendable {
     public var patcherVersion: Int
     public var updatedAt: Date
     public var failureReason: String?
+    /// When a hook first delivered an event after this install. Nil until then.
+    public var firstEventAt: Date?
 
     public init(
         agentID: String,
         status: IntegrationInstallStatus,
         integrationID: String,
         settingsFile: String? = nil,
-        patcherVersion: Int = 1,
+        patcherVersion: Int = 2,
         updatedAt: Date = Date(),
-        failureReason: String? = nil
+        failureReason: String? = nil,
+        firstEventAt: Date? = nil
     ) {
         self.agentID = agentID
         self.status = status
@@ -185,6 +188,7 @@ public struct IntegrationState: Codable, Equatable, Sendable {
         self.patcherVersion = patcherVersion
         self.updatedAt = updatedAt
         self.failureReason = failureReason
+        self.firstEventAt = firstEventAt
     }
 }
 
@@ -192,15 +196,37 @@ public struct SafetySettings: Codable, Equatable, Sendable {
     public var temperatureWarningCelsius: Int
     public var temperatureCutoffCelsius: Int
     public var batteryFloorPercent: Int
+    /// The longest Lid-Closed Awake stays on before turning itself off.
+    public var maxLidClosedHours: Int
+
+    public static let maxLidClosedHoursRange = 1...24
+
+    private enum CodingKeys: String, CodingKey {
+        case temperatureWarningCelsius
+        case temperatureCutoffCelsius
+        case batteryFloorPercent
+        case maxLidClosedHours
+    }
 
     public init(
         temperatureWarningCelsius: Int = 85,
         temperatureCutoffCelsius: Int = 95,
-        batteryFloorPercent: Int = 15
+        batteryFloorPercent: Int = 15,
+        maxLidClosedHours: Int = 12
     ) {
         self.temperatureWarningCelsius = temperatureWarningCelsius
         self.temperatureCutoffCelsius = temperatureCutoffCelsius
         self.batteryFloorPercent = batteryFloorPercent
+        self.maxLidClosedHours = maxLidClosedHours
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        temperatureWarningCelsius = try container.decodeIfPresent(Int.self, forKey: .temperatureWarningCelsius) ?? 85
+        temperatureCutoffCelsius = try container.decodeIfPresent(Int.self, forKey: .temperatureCutoffCelsius) ?? 95
+        batteryFloorPercent = try container.decodeIfPresent(Int.self, forKey: .batteryFloorPercent) ?? 15
+        let hours = try container.decodeIfPresent(Int.self, forKey: .maxLidClosedHours) ?? 12
+        maxLidClosedHours = min(max(hours, Self.maxLidClosedHoursRange.lowerBound), Self.maxLidClosedHoursRange.upperBound)
     }
 }
 

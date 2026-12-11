@@ -4,7 +4,11 @@ import Foundation
 public final class ControlSocketServer: @unchecked Sendable {
     public let runtimeStore: ControlRuntimeStore
 
+    /// How long a client may take to send its request.
+    static let clientTimeoutSeconds = 5
+
     private let queue: DispatchQueue
+    private let clientQueue = DispatchQueue(label: "wtf.vishal.agentwake.control-socket.clients", attributes: .concurrent)
     private let maxRequestBytes: Int
     private let stateLock = NSLock()
     private var listenFileDescriptor: Int32?
@@ -30,6 +34,8 @@ public final class ControlSocketServer: @unchecked Sendable {
     }
 
     public func start(controlServer: ControlServer) throws {
+        // Writing to a client that has already gone away must not kill the app.
+        signal(SIGPIPE, SIG_IGN)
         try runtimeStore.prepareRuntimeDirectory()
 
         stateLock.lock()
@@ -95,12 +101,17 @@ public final class ControlSocketServer: @unchecked Sendable {
             let clientDescriptor = Darwin.accept(fileDescriptor, nil, nil)
 
             if clientDescriptor >= 0 {
-                handleClient(fileDescriptor: clientDescriptor, controlServer: controlServer)
-                Darwin.close(clientDescriptor)
+                // Each client gets its own worker and a deadline, so one that
+                // connects and goes quiet cannot hold up the rest.
+                UnixSocketIO.configure(clientDescriptor, timeoutSeconds: Self.clientTimeoutSeconds)
+                clientQueue.async { [weak self] in
+                    self?.handleClient(fileDescriptor: clientDescriptor, controlServer: controlServer)
+                    Darwin.close(clientDescriptor)
+                }
                 continue
             }
 
-            if errno == EINTR {
+            if UnixSocketIO.shouldKeepAccepting(after: errno) {
                 continue
             }
 
@@ -116,7 +127,8 @@ public final class ControlSocketServer: @unchecked Sendable {
             request.processID = peerProcessID(fileDescriptor: fileDescriptor)
 
             let response = try controlServer.handle(request)
-            try writeResponse(.success(response), to: fileDescriptor)
+            // The client may have given up waiting. That is its business, not an error here.
+            try? writeResponse(.success(response), to: fileDescriptor)
         } catch {
             try? writeResponse(.failure(error.localizedDescription), to: fileDescriptor)
         }
@@ -145,7 +157,8 @@ public enum UnixControlSocketClient {
     public static func send(
         _ request: ControlRequest,
         to socketURL: URL,
-        maxResponseBytes: Int = 64 * 1024
+        maxResponseBytes: Int = 64 * 1024,
+        responseTimeoutSeconds: Int = 180
     ) throws -> ControlResponse {
         let fileDescriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fileDescriptor >= 0 else {
@@ -155,6 +168,8 @@ public enum UnixControlSocketClient {
         defer {
             Darwin.close(fileDescriptor)
         }
+        // Long enough for a command that waits on an administrator prompt.
+        UnixSocketIO.configure(fileDescriptor, timeoutSeconds: responseTimeoutSeconds)
 
         do {
             try withUnixSocketAddress(path: socketURL.path) { address, length in

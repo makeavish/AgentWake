@@ -1,0 +1,249 @@
+# Architecture
+
+How AgentWake decides to keep the Mac awake, and how the parts fit together.
+This describes the code as of v0.4. The original design is in [tdd.md](tdd.md).
+
+## The question
+
+AgentWake answers one question: is a turn in progress right now?
+
+"In progress" means an agent is working on something you asked for. An open
+Claude Code or Codex window sitting at its prompt is not work. A model thinking
+for five minutes without calling a tool is.
+
+## The parts
+
+```
+agent ──hook──▶ adapter ──file──▶ spool ──▶ monitor ──▶ lease engine
+                                                │              │
+                                    process exit watch    hold decision
+                                                               │
+                                    ┌──────────────────────────┤
+                                    ▼                          ▼
+                          sleep assertion (IOKit)     lid controller ──▶ helper (root)
+```
+
+| Part | File | Runs as | Job |
+|---|---|---|---|
+| Hook adapter | `AgentWakeHookAdapter`, `HookAdapter.swift` | you, per hook | Reduce the agent's payload to identifiers and drop one event file |
+| Event spool | `EventSpool.swift` | — | A directory the adapter writes to and the app reads from |
+| Agent monitor | `AgentMonitor.swift` | you | Feed the engine: spool events, process exits, periodic checks |
+| Lease engine | `LeaseEngine.swift` | you | Decide whether anything is working |
+| Assertion manager | `AssertionManager.swift` | you | Hold or release the idle-sleep assertion |
+| Lid controller | `LidMode.swift` | you | Ask the helper for a lease while something is working |
+| Safety monitor | `LidMode.swift` | you | Turn lid mode off on battery, thermal and temperature limits |
+| Helper | `AgentWakeHelper`, `LidHelperCore.swift` | root | Own `pmset disablesleep` and always put it back |
+
+## Leases
+
+A turn is a lease, keyed by agent, session and turn. Claude Code supplies
+`session_id` and `prompt_id`; Codex supplies `session_id` and `turn_id`.
+
+| Event | Effect |
+|---|---|
+| Prompt submitted | Opens a lease. Closes any turn in the same session that never got its end signal |
+| Tool start or finish, model request | Refreshes the lease. Opens one if the turn has not been seen, which is how a turn already running at launch is picked up |
+| Permission prompt | Marks the turn as waiting. It holds for 15 minutes, then stops holding until work resumes |
+| Stop, failure, interrupt | Closes the turn it names, or everything the session has open if it names none. Ignored if that turn already ended. Remembered even if it is the first event seen from a session |
+| Idle notification, session end | Closes everything the session has open |
+| Subagent start and stop | Hold while a subagent runs, including after its parent's turn ends |
+| Agent process exits | Closes everything for that process, immediately |
+
+A turn that has closed is remembered. Hooks run in the background and can
+arrive out of order or more than once, so every event carries the time its hook
+ran, and that time decides what a late event means:
+
+- A tool event stamped before the turn's `Stop` is a straggler and is ignored.
+- A tool event stamped after it reopens the turn. `Stop` is not always final:
+  another Stop hook, or `/goal`, can send Claude Code back to work, and it keeps
+  the same `prompt_id` while it does. This was checked against Claude Code 2.1.
+- An end event for a turn that already ended is ignored instead of being
+  applied to whatever is running now.
+- A turn closed by the quiet backstop or the 24-hour ceiling reopens if it
+  reports again: both are guesses that the turn was abandoned, and an event
+  from it proves otherwise. A turn ended by a failure, an interrupt, Release
+  Now, an idle notification, the session ending or its process exiting does not.
+- A subagent's events never reopen its parent's turn. Its work is held as a
+  subagent or as background work.
+
+Because holds are keyed by session, one session's `Stop` cannot release
+another's, even in the same process.
+
+Claude Code's `Stop` reports the background tasks still running. Background
+agents keep the session held; a background shell alone holds for 30 minutes.
+
+### When no end signal arrives
+
+Claude Code sends no `Stop` when you press Esc. A crash sends nothing at all.
+Three things cover that:
+
+1. **Process exit.** The kernel reports the agent process exiting.
+2. **Idle notification.** Claude Code reports when it has been idle at its
+   prompt for about a minute. Codex has an `Interrupt` hook.
+3. **Quiet backstop.** A turn with no hook events for 30 minutes is closed only
+   if its process tree used almost no CPU over the last five minutes and has no
+   child process that started after the last hook. A running tool is such a
+   child, however little CPU it uses. While a tool has been reported as started
+   and not yet as finished, a child started since that tool's hook counts too,
+   however long ago other activity moved on. A tool's process starts a moment
+   before its hook is stamped, so five seconds of slack are allowed there.
+
+There is deliberately no short timer. Measured over 4,567 past Claude Code turns
+on the author's machine, 47% contained a stretch of more than 90 seconds with
+nothing written to the transcript, and 15% a stretch of more than 15 minutes.
+Those figures include time waiting on prompts and time asleep, so they rule out
+short timers without justifying any particular long one. The 30-minute window
+is a starting point to be tuned, and it only ever applies together with the
+process evidence.
+
+Every turn has a 24-hour ceiling.
+
+### Finding the agent process
+
+The adapter reports the process IDs of its ancestors, with leading shells
+removed. Each hook run has its own shell; the agent is the nearest ancestor that
+every run shares. After two events agree, the process is confirmed and its exit
+closes the session.
+
+Nothing here depends on what the agent's binary is called, so it works for a
+native installer that names the binary after its version, for an agent hosted
+inside another app, and for wrappers.
+
+A separate scan by binary name still exists. It only lists open agents in the
+menu and offers "keep awake while open". It never decides a hold.
+
+## Delivery
+
+A hook must never slow down or fail the agent. The adapter therefore opens no
+connection and waits for no reply:
+
+1. Read the payload from stdin.
+2. Keep the identifiers; discard everything else.
+3. Write one file into `~/Library/Application Support/AgentWake/events/` with a
+   temporary name, then rename it into place.
+4. Exit 0 with no output.
+
+Hooks are installed with `async: true`, so the agent does not wait even for
+that. The app watches the directory and also drains it every two seconds.
+Events written while the app is not running are read at the next launch; events
+older than six hours are ignored. If nobody is reading, the adapter stops
+writing after 2,000 pending files.
+
+The CLI still uses a Unix socket to reach the app. That socket serves each
+client on its own worker with a deadline and ignores SIGPIPE.
+
+## Lid-Closed Awake
+
+macOS sleeps on lid close regardless of power assertions. `pmset disablesleep 1`
+prevents it, system-wide, and needs root.
+
+### The helper is the safety authority
+
+The helper holds a lease, not a switch. The app sends `hold` with a 90-second
+lifetime every 10 seconds while something is working. The helper:
+
+- writes the previous `disablesleep` value to a root-owned ledger, then sets 1
+- restores the previous value when the lease lapses, on `release`, at the time
+  limit, or when the battery is at or below the floor while unplugged
+- checks the ledger at startup and every five seconds, so a restart or reboot
+  cannot leave the setting applied
+- clears the ledger only after the restore is confirmed, and retries otherwise
+- refuses to start if `disablesleep` is already 1, leaving another tool's
+  setting alone
+- after a time-limit release, refuses further holds until an explicit `release`,
+  which the app sends only when the user turns the mode off or on
+- reports the SHA-256 of its own executable, so the app can tell when the
+  installed helper is not the build it ships and replace it
+
+If the app crashes with the lid shut, lid sleep returns within 90 seconds.
+
+### The app follows the work
+
+`ClosedLidModeController` keeps a persisted on/off switch. While on, it renews
+the lease when the engine says something is working, keeps renewing for two
+minutes after the work ends, then releases. A pause releases at once.
+
+A wrong release with the lid shut cannot be undone until the lid is opened, so
+the settle period errs toward staying awake. A wrong hold is bounded by the
+helper's limits.
+
+### Cutoffs
+
+| Cutoff | Enforced by | Notes |
+|---|---|---|
+| Lease not renewed | Helper | Covers the app quitting, crashing or hanging |
+| Battery at or below floor, unplugged | Helper and app | |
+| Time limit | Helper | 12 hours by default, 1 to 24 |
+| Critical thermal pressure | App | From `ProcessInfo.thermalState` |
+| Temperature above cutoff | App | Only when the sensor's units verify, and only after three readings in a row |
+
+The temperature sensor is advisory. On the Mac this was developed on, none of
+its four channels reported a verifiable unit, so its reading is displayed and
+never acted on. A missing or failed reading never turns lid mode off.
+
+After a cutoff, the switch turns off and stays off until the user turns it on
+again. The limits are checked only while lid mode is in effect, meaning
+something is working or the helper is holding. A switch that is on and waiting
+is not turned off because the battery ran low during ordinary use.
+
+### Trust without a Developer ID
+
+AgentWake is ad-hoc signed, so the helper cannot check its caller's code
+signature. The boundary it enforces instead:
+
+- It runs from `/Library/PrivilegedHelperTools`, root-owned. The copy in the app
+  bundle is never executed as root. During install, root copies the bundled
+  helper and checks the copy's SHA-256 against the value the app computed.
+- Its socket is owned by the installing user with mode 0600, and it checks the
+  peer's user ID on every request.
+- Its only capability is `disablesleep` 0 or 1, bounded by the lease, the time
+  limit and the battery floor.
+
+So any process running as the user can ask for the lid to stay awake, within
+those bounds, and nothing more.
+
+Installing the helper is a separate boundary, and a weaker one. The app checks
+its own code-signature seal before asking for the password, which catches a
+corrupted or casually modified copy. It does not stop a process already running
+as the user from replacing and re-signing the app before an install: an ad-hoc
+signature names no identity to pin. The administrator prompt is the gate. With a Developer ID this would become an XPC
+service that checks the caller's signature, which is what the original design
+called for.
+
+## Integrations
+
+| Agent | File | How |
+|---|---|---|
+| Claude Code | `~/.claude/settings.json` | Edited with `OrderedJSON`, which keeps key order and number text |
+| Codex | `~/.codex/hooks.json` | Same editor. Deleted on removal if nothing else is in it |
+| Codex, pre-0.4 | `~/.codex/config.toml` | Removal only: the marked block is cut out and the previous `notify` restored |
+
+AgentWake owns only handlers whose command carries its owner marker. The command
+string is stable across releases, because Codex asks the user to approve a hook
+again whenever its definition changes.
+
+Earlier versions wrapped Codex's `notify` program. Another tool doing the same
+led to the two wrapping each other repeatedly. AgentWake no longer installs a
+`notify` entry. The adapter still accepts being called as one and forwards to
+whatever it wraps, because existing chains on users' machines call it.
+
+An integration is reported as working only after a hook has delivered an event
+since the hooks were last written.
+
+## Where this departs from the original design
+
+- **No stale timeout after a prompt.** The original ended a turn that showed no
+  tool activity. That is the common case for a thinking model.
+- **CPU is used**, but only as one of the conditions for the 30-minute backstop.
+- **Hooks do not use the control socket.** They use the spool.
+- **Process scanning does not decide holds.**
+- **The helper uses a Unix socket with a user-ID check**, not XPC with a
+  signature check, for the reason above.
+- **The temperature sensor does not gate lid mode.**
+
+## Not done
+
+- No detection without hooks. If Codex's hooks are not approved, Codex work is
+  not detected; the menu says so and offers "keep awake while open".
+- Nothing here has been run on hardware with the lid closed. See
+  [testing.md](testing.md#what-the-tests-cannot-show).

@@ -17,16 +17,8 @@ let package = Package(
             targets: ["AgentWakeCore"]
         ),
         .executable(
-            name: "AgentWakeCoreChecks",
-            targets: ["AgentWakeCoreChecks"]
-        ),
-        .executable(
             name: "AgentWakePowerValidation",
             targets: ["AgentWakePowerValidation"]
-        ),
-        .executable(
-            name: "AgentWakeSafetyPolicyProof",
-            targets: ["AgentWakeSafetyPolicyProof"]
         ),
         .executable(
             name: "AgentWakeCLI",
@@ -60,19 +52,9 @@ let package = Package(
             dependencies: ["AgentWakeCore"]
         ),
         .executableTarget(
-            name: "AgentWakeCoreChecks",
-            dependencies: ["AgentWakeCore"],
-            path: "Checks/AgentWakeCoreChecks"
-        ),
-        .executableTarget(
             name: "AgentWakePowerValidation",
             dependencies: ["AgentWakeCore"],
             path: "Checks/AgentWakePowerValidation"
-        ),
-        .executableTarget(
-            name: "AgentWakeSafetyPolicyProof",
-            dependencies: ["AgentWakeCore"],
-            path: "Checks/AgentWakeSafetyPolicyProof"
         ),
         .executableTarget(
             name: "AgentWakeCLI",
@@ -92,7 +74,8 @@ let package = Package(
         ),
         .testTarget(
             name: "AgentWakeContractTests",
-            dependencies: ["AgentWakeCore"],
+            // The adapter is listed so its binary is built for the end-to-end test.
+            dependencies: ["AgentWakeCore", "AgentWakeHookAdapter"],
             resources: [
                 .copy("Fixtures")
             ]

@@ -11,6 +11,14 @@ public enum PowerSourceReader {
         parse(pmsetBatteryOutput: pmsetBatteryOutput() ?? "")
     }
 
+    /// Power source and battery level from a single `pmset` call.
+    public static func snapshot() -> (source: PowerSource, batteryPercent: Int?) {
+        guard let output = pmsetBatteryOutput() else {
+            return (.unknown, nil)
+        }
+        return (parse(pmsetBatteryOutput: output), parseBatteryPercent(pmsetBatteryOutput: output))
+    }
+
     public static func currentBatteryPercent() -> Int? {
         guard let output = pmsetBatteryOutput() else {
             return nil
@@ -26,20 +34,21 @@ public enum PowerSourceReader {
 
         let outputPipe = Pipe()
         process.standardOutput = outputPipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()
-            process.waitUntilExit()
         } catch {
             return nil
         }
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
 
         guard process.terminationStatus == 0 else {
             return nil
         }
 
-        return String(data: outputPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return String(data: data, encoding: .utf8) ?? ""
     }
 
     public static func parse(pmsetBatteryOutput output: String) -> PowerSource {

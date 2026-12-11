@@ -1,57 +1,62 @@
 # Testing
 
-AgentWake uses two automated gates today:
-
-- `AgentWakeCoreChecks` is the portable local gate. It runs on the current Command Line Tools environment even when `Testing` and `XCTest` are unavailable.
-- SwiftPM test targets are the standard test home for CI and full Xcode toolchains.
-
-Run the complete local validation script:
+Run the tests with:
 
 ```sh
-scripts/validate.sh
+scripts/test.sh
 ```
 
-The script runs:
+CI runs `swift build`, `scripts/test.sh` and a syntax check of the shell scripts.
 
-- `swift build`
-- `swift run AgentWakeCoreChecks`
-- `swift run AgentWake --smoke-test`
-- `swift test` when the active toolchain, or a full Xcode discovered under `/Applications`, can discover both required AgentWake test targets
+## Unit tests
 
-If the active Command Line Tools environment cannot import `Testing` or `XCTest`,
-the script tries a discovered full Xcode by setting `DEVELOPER_DIR` for SwiftPM
-test discovery and execution. If no usable full Xcode is available, it skips
-SwiftPM tests with an explicit message. If test discovery succeeds but either
-required target is missing, the script fails instead of passing with partial
-coverage.
+`Tests/AgentWakeCoreTests`:
 
-## Unit Test Matrix
+- `LeaseEngineTests`: when a turn holds and when it lets go. Covers silence not
+  ending a turn, one session's stop not releasing another, late and repeated
+  events, a turn already running at launch, waiting on the user, background
+  agents, subagents, and finding the agent process without its name.
+- `EventPipelineTests`: the spool, the monitor, process exit, CPU evidence, and
+  the kernel exit watcher against a real process.
+- `LidModeTests`: the helper's lease, ledger, limits and refusals; the helper's
+  socket against a real client, including silent and vanishing clients; the
+  standing lid switch; the safety rules; and uninstall stopping on failure.
+- `MenuBarModelTests`: what the menu shows in each state.
+- `OrderedJSONTests`: editing a JSON file without disturbing the rest of it.
+- `AssertionManagerTests`, `ControlServerTests`: power assertions and the CLI's
+  control channel.
 
-`Tests/AgentWakeCoreTests` is the home for unit tests. The issue #9 coverage plan is registered in `IssueNineCoveragePlanTests`; rows are promoted from `pendingImplementation` as behavior-level assertions land.
+## Contract tests
 
-- Session transition matrix: covered by `AgentSessionStateMachineTests`
-- PID reuse and process restart dedupe: covered by `AgentSessionStateMachineTests`
-- Out-of-order hook events
-- Turn completion and non-reactivation rules: covered by `AgentSessionStateMachineTests`
-- Manual override precedence and persistence: covered by `AgentSessionStateMachineTests`
-- Normal assertion ownership/release and failed-release retry behavior: covered by `AssertionManagerTests`
-- Safety transitions, stale sensors, unavailable sensors, and hysteresis: covered by `BagModeSafetyPolicy` checks in `AgentWakeCoreChecks`
-- Settings migration, atomic write, corrupt settings recovery
-- Export redaction and exclusion rules
+`Tests/AgentWakeContractTests/IntegrationContractTests` covers what AgentWake
+promises to the agents and to the user's files:
 
-## Contract Test Matrix
+- The adapter reduces Claude Code and Codex payloads to identifiers only.
+- The built adapter binary, run as an agent would run it, carries a turn from
+  hook to hold and back, prints nothing and always exits 0.
+- A forwarded Codex `notify` program survives the adapter exiting.
+- Installing into `settings.json` keeps the user's keys, order and numbers, is
+  idempotent, and is undone exactly by removal.
+- Installing into Codex `hooks.json` produces a stable command.
+- Removing the pre-0.4 block from `config.toml` restores the previous `notify`,
+  never defines it twice, and leaves the rest of the file byte for byte.
+- Writes follow symlinks, keep permissions, and keep three backups.
 
-`Tests/AgentWakeContractTests` is the home for integration and contract tests. Fixture slots already exist under `Tests/AgentWakeContractTests/Fixtures/`, and the harness asserts that each slot is present as a directory.
+## What the tests cannot show
 
-The registered contract coverage rows are:
+These need a real Mac and, for some, an administrator password. None has been
+run against this version:
 
-- Adapter redaction: fail if payloads or logs contain prompts, tool args, cwd, transcript paths, or environment values
-- Adapter no-op behavior when AgentWake is not running
-- Control endpoint auth failure, replay rejection, and rate limiting: covered through the Unix socket by `ControlServerTests`
-- Control endpoint peer PID identity: covered by socket tests that reject client-supplied PID rotation
-- Config patcher fixtures for Claude Code and Codex CLI: covered by `IntegrationContractTests`
-- Config merge/removal preserving unrelated user config: covered by `IntegrationContractTests`
-- CLI command behavior: covered by parser, local client, and socket transport tests in `ControlServerTests`
+- Installing, updating and removing the helper through the administrator prompt.
+- The helper daemon under launchd: startup recovery, SIGTERM, and the socket's
+  ownership when running as root.
+- Whether clearing `pmset disablesleep` with the lid already shut puts the Mac
+  to sleep without further action.
+- Lid-closed behaviour across sleep, wake and reboot.
+- Codex running the hooks after they are approved with `/hooks`.
+- The temperature cutoff on a Mac whose sensor units verify.
+
+The sections below describe the shell harnesses under `scripts/`, written before v0.4. They are kept for reference and are not part of CI.
 
 ## Integration Checks
 

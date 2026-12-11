@@ -19,8 +19,17 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Run automated quality gates
-        run: scripts/validate.sh
+      - name: Build
+        run: swift build
+
+      - name: Test
+        run: scripts/test.sh
+
+      - name: Check shell script syntax
+        run: |
+          for script in scripts/*.sh script/*.sh scripts/agentwake; do
+            bash -n "$script"
+          done
 
       - name: Capture non-destructive power snapshot
         if: always()

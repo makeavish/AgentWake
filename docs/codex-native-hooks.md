@@ -1,5 +1,7 @@
 # Codex Native Hooks
 
+> **Historical.** This records work done before v0.4. Parts of it describe code that has since been replaced; see [architecture.md](architecture.md) for how AgentWake works now.
+
 Issue: [#23](https://github.com/makeavish/AgentWake/issues/23)
 
 Source basis: [Codex Early Signal Check](codex-early-signal-check.md)

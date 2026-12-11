@@ -8,19 +8,46 @@ public enum HookAdapterEventKind: String, Codable, CaseIterable, Equatable, Send
     case toolFinishedContinuing = "tool_finished_continuing"
     case toolFailedContinuing = "tool_failed_continuing"
     case agentResumed = "agent_resumed"
+    /// Any other sign that the turn is still running, such as a model request.
+    case activity = "activity"
+    /// The agent is blocked on the user, for example at a permission prompt.
+    case waitingForUser = "waiting_for_user"
     case turnFinished = "turn_finished"
+    case turnFailed = "turn_failed"
+    case turnInterrupted = "turn_interrupted"
+    /// The agent reports that it is sitting idle at its prompt.
+    case sessionIdle = "session_idle"
+    case subagentStarted = "subagent_started"
+    case subagentFinished = "subagent_finished"
     case sessionFinished = "session_finished"
 }
 
+/// The only data that leaves a hook. Prompts, tool input and output, paths and
+/// model names are dropped before this is built.
 public struct HookAdapterEvent: Codable, Equatable, Sendable {
+    public static let currentSchemaVersion = 2
+
     public var schemaVersion: Int
     public var agent: AgentKind
     public var host: String
     public var event: HookAdapterEventKind
     public var pid: Int32?
     public var processStartTime: Date?
+    /// The agent's session (conversation) id.
     public var integrationSessionId: String?
+    /// The agent's id for one turn within the session.
+    public var turnID: String?
+    public var subagentID: String?
+    /// The agent's id for one tool call, shared by its start and finish hooks.
+    public var toolID: String?
+    /// Ancestors of the hook process, nearest first, with leading shells removed.
+    public var ancestry: [ProcessRef]?
+    /// Background agents still running when the turn ended.
+    public var backgroundAgentTasks: Int?
+    /// Other background tasks (shells, monitors) still running when the turn ended.
+    public var backgroundOtherTasks: Int?
     public var cwdHash: String?
+    public var occurredAt: Date?
     public var eventID: String
 
     private enum CodingKeys: String, CodingKey {
@@ -31,19 +58,33 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         case pid
         case processStartTime
         case integrationSessionId
+        case turnID = "turnId"
+        case subagentID = "subagentId"
+        case toolID = "toolId"
+        case ancestry
+        case backgroundAgentTasks
+        case backgroundOtherTasks
         case cwdHash
+        case occurredAt
         case eventID = "eventId"
     }
 
     public init(
-        schemaVersion: Int = 1,
+        schemaVersion: Int = HookAdapterEvent.currentSchemaVersion,
         agent: AgentKind,
         host: String,
         event: HookAdapterEventKind,
         pid: Int32? = nil,
         processStartTime: Date? = nil,
         integrationSessionId: String? = nil,
+        turnID: String? = nil,
+        subagentID: String? = nil,
+        toolID: String? = nil,
+        ancestry: [ProcessRef]? = nil,
+        backgroundAgentTasks: Int? = nil,
+        backgroundOtherTasks: Int? = nil,
         cwdHash: String? = nil,
+        occurredAt: Date? = nil,
         eventID: String = UUID().uuidString
     ) {
         self.schemaVersion = schemaVersion
@@ -53,7 +94,14 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         self.pid = pid
         self.processStartTime = processStartTime
         self.integrationSessionId = integrationSessionId
+        self.turnID = turnID
+        self.subagentID = subagentID
+        self.toolID = toolID
+        self.ancestry = ancestry
+        self.backgroundAgentTasks = backgroundAgentTasks
+        self.backgroundOtherTasks = backgroundOtherTasks
         self.cwdHash = cwdHash
+        self.occurredAt = occurredAt
         self.eventID = eventID
     }
 }
@@ -80,7 +128,10 @@ public struct HookAdapterContext: Sendable {
     public var host: String
     public var processID: Int32?
     public var processStartTime: Date?
+    /// Ancestors of the hook process, nearest first, with leading shells removed.
+    public var ancestry: [ProcessRef]
     public var cwdHashSalt: String?
+    public var now: @Sendable () -> Date
     public var eventIDProvider: @Sendable () -> String
 
     public init(
@@ -88,14 +139,18 @@ public struct HookAdapterContext: Sendable {
         host: String,
         processID: Int32? = Int32(ProcessInfo.processInfo.processIdentifier),
         processStartTime: Date? = nil,
+        ancestry: [ProcessRef] = [],
         cwdHashSalt: String? = nil,
+        now: @escaping @Sendable () -> Date = Date.init,
         eventIDProvider: @escaping @Sendable () -> String = { UUID().uuidString }
     ) {
         self.agent = agent
         self.host = host
         self.processID = processID
         self.processStartTime = processStartTime
+        self.ancestry = ancestry
         self.cwdHashSalt = cwdHashSalt
+        self.now = now
         self.eventIDProvider = eventIDProvider
     }
 }
@@ -117,8 +172,18 @@ public enum HookAdapterMapper {
             throw HookAdapterError.invalidPayload
         }
 
-        guard let event = claudeEventMap[nativeEvent] else {
+        guard let event = claudeEventKind(for: nativeEvent, payload: payload) else {
             return nil
+        }
+
+        var backgroundAgentTasks: Int?
+        var backgroundOtherTasks: Int?
+        if event == .turnFinished, let tasks = payload["background_tasks"] as? [[String: Any]] {
+            let agentTasks = tasks.filter { task in
+                claudeAgentTaskTypes.contains((task["type"] as? String ?? "").lowercased())
+            }.count
+            backgroundAgentTasks = agentTasks
+            backgroundOtherTasks = tasks.count - agentTasks
         }
 
         return HookAdapterEvent(
@@ -127,12 +192,20 @@ public enum HookAdapterMapper {
             event: event,
             pid: context.processID,
             processStartTime: context.processStartTime,
-            integrationSessionId: payload["session_id"] as? String,
+            integrationSessionId: nonEmptyString(payload["session_id"]),
+            turnID: nonEmptyString(payload["prompt_id"]),
+            subagentID: nonEmptyString(payload["agent_id"]),
+            toolID: nonEmptyString(payload["tool_use_id"]),
+            ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
+            backgroundAgentTasks: backgroundAgentTasks,
+            backgroundOtherTasks: backgroundOtherTasks,
             cwdHash: cwdHash(from: payload, salt: context.cwdHashSalt),
+            occurredAt: context.now(),
             eventID: eventID(from: payload, salt: context.cwdHashSalt, fallback: context.eventIDProvider)
         )
     }
 
+    /// Codex's older `notify` program. It reports only that a turn completed.
     public static func codexNotifyEvent(
         from notificationPayload: String,
         context: HookAdapterContext
@@ -151,14 +224,17 @@ public enum HookAdapterMapper {
             return nil
         }
 
-        let turnID = payload["turn-id"] as? String ?? payload["turn_id"] as? String
+        let turnID = nonEmptyString(payload["turn-id"]) ?? nonEmptyString(payload["turn_id"])
         return HookAdapterEvent(
             agent: .codexCLI,
             host: context.host,
             event: .turnFinished,
             pid: context.processID,
             processStartTime: context.processStartTime,
-            integrationSessionId: turnID,
+            integrationSessionId: nonEmptyString(payload["session_id"]) ?? nonEmptyString(payload["thread-id"]),
+            turnID: turnID,
+            ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
+            occurredAt: context.now(),
             eventID: turnID.map { "codex-\($0)" } ?? context.eventIDProvider()
         )
     }
@@ -189,21 +265,95 @@ public enum HookAdapterMapper {
             event: event,
             pid: context.processID,
             processStartTime: context.processStartTime,
-            integrationSessionId: codexIntegrationSessionID(from: payload),
+            integrationSessionId: nonEmptyString(payload["session_id"]),
+            turnID: nonEmptyString(payload["turn_id"]) ?? nonEmptyString(payload["turn-id"]),
+            subagentID: nonEmptyString(payload["agent_id"]),
+            toolID: nonEmptyString(payload["tool_use_id"]),
+            ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
             cwdHash: cwdHash(from: payload, salt: context.cwdHashSalt),
+            occurredAt: context.now(),
             eventID: codexEventID(from: payload, salt: context.cwdHashSalt, fallback: context.eventIDProvider)
         )
     }
 
-    private static let claudeEventMap: [String: HookAdapterEventKind] = [
-        "SessionStart": .sessionStarted,
-        "UserPromptSubmit": .turnStarted,
-        "PreToolUse": .toolStarted,
-        "PostToolUse": .toolFinishedContinuing,
-        "PostToolUseFailure": .toolFailedContinuing,
-        "Stop": .turnFinished,
-        "StopFailure": .turnFinished,
-        "SessionEnd": .sessionFinished
+    /// The hook events AgentWake asks Claude Code to send.
+    public static let claudeHookEventNames = [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionRequest",
+        "Notification",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "StopFailure",
+        "SessionEnd"
+    ]
+
+    /// The hook events AgentWake asks Codex to send.
+    public static let codexHookEventNames = [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "PostModelRequest",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+        "SessionEnd"
+    ]
+
+    private static func claudeEventKind(for nativeEvent: String, payload: [String: Any]) -> HookAdapterEventKind? {
+        switch nativeEvent {
+        case "SessionStart":
+            return .sessionStarted
+        case "UserPromptSubmit":
+            return .turnStarted
+        case "PreToolUse":
+            return .toolStarted
+        case "PostToolUse":
+            return .toolFinishedContinuing
+        case "PostToolUseFailure":
+            return .toolFailedContinuing
+        case "PostToolBatch":
+            return .activity
+        case "PermissionRequest":
+            return .waitingForUser
+        case "Notification":
+            let type = (payload["notification_type"] as? String) ?? (payload["type"] as? String) ?? ""
+            switch type {
+            case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
+                return .waitingForUser
+            case "idle_prompt":
+                // Sent about a minute after the agent finishes and nothing is
+                // running in the background. Also covers a turn ended with Esc,
+                // which sends no Stop.
+                return .sessionIdle
+            default:
+                return nil
+            }
+        case "SubagentStart":
+            return .subagentStarted
+        case "SubagentStop":
+            return .subagentFinished
+        case "Stop":
+            return .turnFinished
+        case "StopFailure":
+            return .turnFailed
+        case "SessionEnd":
+            return .sessionFinished
+        default:
+            return nil
+        }
+    }
+
+    /// Background task types that mean an agent is still working after `Stop`.
+    private static let claudeAgentTaskTypes: Set<String> = [
+        "subagent", "workflow", "teammate", "cloud session"
     ]
 
     private static let codexHookEventMap: [String: HookAdapterEventKind] = [
@@ -211,8 +361,22 @@ public enum HookAdapterMapper {
         "UserPromptSubmit": .turnStarted,
         "PreToolUse": .toolStarted,
         "PostToolUse": .toolFinishedContinuing,
-        "Stop": .turnFinished
+        "PermissionRequest": .waitingForUser,
+        "PreModelRequest": .activity,
+        "PostModelRequest": .activity,
+        "SubagentStart": .subagentStarted,
+        "SubagentStop": .subagentFinished,
+        "Stop": .turnFinished,
+        "Interrupt": .turnInterrupted,
+        "SessionEnd": .sessionFinished
     ]
+
+    private static func nonEmptyString(_ value: Any?) -> String? {
+        guard let string = value as? String, !string.isEmpty else {
+            return nil
+        }
+        return string
+    }
 
     private static func eventID(
         from payload: [String: Any],
@@ -233,12 +397,6 @@ public enum HookAdapterMapper {
         }
 
         return fallback()
-    }
-
-    private static func codexIntegrationSessionID(from payload: [String: Any]) -> String? {
-        payload["turn_id"] as? String
-            ?? payload["turn-id"] as? String
-            ?? payload["session_id"] as? String
     }
 
     private static func codexEventID(
@@ -281,50 +439,6 @@ public enum HookAdapterMapper {
         }
 
         return CWDHash.hmacSHA256(cwd, salt: salt)
-    }
-}
-
-public struct HookAdapterProcessIdentity: Equatable, Sendable {
-    public var pid: Int32
-    public var processStartTime: Date?
-
-    public init(pid: Int32, processStartTime: Date? = nil) {
-        self.pid = pid
-        self.processStartTime = processStartTime
-    }
-}
-
-public enum HookAdapterProcessResolver {
-    public static func nearestAgentProcess(
-        startingAt pid: Int32,
-        agent: AgentKind,
-        snapshots: [ProcessSnapshot]
-    ) -> HookAdapterProcessIdentity {
-        let snapshotsByPID = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.pid, $0) })
-        var currentPID: Int32? = pid
-        var visited = Set<Int32>()
-
-        while let candidatePID = currentPID, visited.insert(candidatePID).inserted {
-            guard let snapshot = snapshotsByPID[candidatePID] else {
-                break
-            }
-
-            if isAgentSnapshot(snapshot, agent: agent) {
-                return HookAdapterProcessIdentity(pid: snapshot.pid, processStartTime: snapshot.processStartTime)
-            }
-
-            currentPID = snapshot.parentPID
-        }
-
-        if let snapshot = snapshotsByPID[pid] {
-            return HookAdapterProcessIdentity(pid: snapshot.pid, processStartTime: snapshot.processStartTime)
-        }
-
-        return HookAdapterProcessIdentity(pid: pid)
-    }
-
-    private static func isAgentSnapshot(_ snapshot: ProcessSnapshot, agent: AgentKind) -> Bool {
-        !snapshot.matchingExecutableNames.isDisjoint(with: agent.defaultExecutableNames)
     }
 }
 
@@ -374,33 +488,29 @@ public struct HookAdapterRunResult: Equatable, Sendable {
     }
 }
 
+/// Runs one hook invocation: reduce the payload to an event and hand it off.
+/// Every failure is swallowed. A hook must never fail or slow down the agent.
 public final class HookAdapterRunner {
-    private let runtimeStore: ControlRuntimeStore
-    private let send: (ControlRequest, URL) throws -> ControlResponse
+    private let deliver: (HookAdapterEvent) throws -> Void
 
-    public init(
-        runtimeStore: ControlRuntimeStore = ControlRuntimeStore(),
-        send: @escaping (ControlRequest, URL) throws -> ControlResponse = { request, socketURL in
-            try UnixControlSocketClient.send(request, to: socketURL)
+    public init(spool: EventSpool = EventSpool()) {
+        self.deliver = { event in
+            try spool.write(event)
         }
-    ) {
-        self.runtimeStore = runtimeStore
-        self.send = send
+    }
+
+    public init(deliver: @escaping (HookAdapterEvent) throws -> Void) {
+        self.deliver = deliver
     }
 
     public func runClaudeCodeHook(
         stdin: Data,
         context: HookAdapterContext
     ) -> HookAdapterRunResult {
-        do {
-            guard let event = try HookAdapterMapper.claudeCodeEvent(from: stdin, context: context) else {
-                return HookAdapterRunResult()
-            }
-
-            return send(event)
-        } catch {
-            return HookAdapterRunResult()
+        if let event = try? HookAdapterMapper.claudeCodeEvent(from: stdin, context: context) {
+            try? deliver(event)
         }
+        return HookAdapterRunResult()
     }
 
     public func runCodexNotify(
@@ -408,12 +518,8 @@ public final class HookAdapterRunner {
         context: HookAdapterContext,
         forwardNotifyCommand: [String] = []
     ) -> HookAdapterRunResult {
-        do {
-            if let event = try HookAdapterMapper.codexNotifyEvent(from: payload, context: context) {
-                _ = send(event)
-            }
-        } catch {
-            // Host integrations must not fail because AgentWake could not parse a notification.
+        if let event = try? HookAdapterMapper.codexNotifyEvent(from: payload, context: context) {
+            try? deliver(event)
         }
 
         forwardCodexNotifyIfNeeded(command: forwardNotifyCommand, payload: payload)
@@ -424,33 +530,15 @@ public final class HookAdapterRunner {
         stdin: Data,
         context: HookAdapterContext
     ) -> HookAdapterRunResult {
-        do {
-            guard let event = try HookAdapterMapper.codexHookEvent(from: stdin, context: context) else {
-                return HookAdapterRunResult()
-            }
-
-            return send(event)
-        } catch {
-            return HookAdapterRunResult()
+        if let event = try? HookAdapterMapper.codexHookEvent(from: stdin, context: context) {
+            try? deliver(event)
         }
+        return HookAdapterRunResult()
     }
 
-    private func send(_ event: HookAdapterEvent) -> HookAdapterRunResult {
-        do {
-            let token = try runtimeStore.loadToken()
-            let request = ControlRequest(
-                token: token,
-                eventID: event.eventID,
-                processID: event.pid,
-                command: .integrationEvent(event)
-            )
-            _ = try send(request, runtimeStore.paths.controlSocketURL)
-            return HookAdapterRunResult()
-        } catch {
-            return HookAdapterRunResult()
-        }
-    }
-
+    /// Passes the notification on to the program the user had configured before
+    /// AgentWake. It inherits this process's output streams and is not waited
+    /// for, so it behaves as if Codex had started it directly.
     private func forwardCodexNotifyIfNeeded(command: [String], payload: String) {
         guard let executable = command.first else {
             return
@@ -459,16 +547,6 @@ public final class HookAdapterRunner {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = Array(command.dropFirst()) + [payload]
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-
-        do {
-            try process.run()
-            DispatchQueue.global(qos: .utility).async {
-                process.waitUntilExit()
-            }
-        } catch {
-            return
-        }
+        try? process.run()
     }
 }
