@@ -43,6 +43,7 @@ public final class AgentWakeServices: @unchecked Sendable {
         settingsStore: SettingsStore? = nil,
         logStore: LogStore? = nil,
         lidSafetyInputProvider: @escaping (Date) -> LidSafetyInput = ClosedLidSafetyMonitor.systemInput,
+        readDisablesleep: @escaping () throws -> Int = PmsetReader.currentDisablesleep,
         paths: AgentWakePaths = .defaultPaths(),
         autoInstallIntegrations: Bool = false
     ) {
@@ -78,6 +79,7 @@ public final class AgentWakeServices: @unchecked Sendable {
         let lidController = ClosedLidModeController(
             paths: paths,
             helper: helperClient,
+            readDisablesleep: readDisablesleep,
             safetyProvider: { settingsStore.settings.safety }
         )
         self.closedLidModeController = lidController
@@ -271,6 +273,10 @@ public final class AgentWakeServices: @unchecked Sendable {
 
     @discardableResult
     public func disableClosedLidMode() throws -> String {
+        try Self.restoreLidSleepLeftByOlderVersion(
+            controller: closedLidModeController,
+            helperManager: privilegedHelperManager
+        )
         let message = try closedLidModeController.disarm()
         closedLidSafetyMonitor.evaluateSoon()
         return message
@@ -373,6 +379,7 @@ public final class AgentWakeServices: @unchecked Sendable {
 
         // Lid sleep first: everything after this removes the means to restore it.
         try step("Restoring lid sleep") {
+            try restoreLidSleepLeftByOlderVersion(controller: lidController, helperManager: helperManager)
             _ = try lidController.disarm()
             return "Lid sleep restored"
         }

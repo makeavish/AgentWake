@@ -577,8 +577,10 @@ public enum IntegrationConfigWriter {
             if type == .typeSymbolicLink {
                 // The file is a symlink, usually into a dotfiles folder. Deleting
                 // what it points at would leave the link dangling, and the next
-                // install would replace the link with a plain file.
-                try AtomicFileWriter.write(Data("{}\n".utf8), to: target, fileManager: fileManager)
+                // install would replace the link with a plain file. Leave an
+                // empty document instead: `{}` for JSON, nothing for TOML.
+                let empty = target.pathExtension.lowercased() == "json" ? "{}\n" : ""
+                try AtomicFileWriter.write(Data(empty.utf8), to: target, fileManager: fileManager)
             } else {
                 try fileManager.removeItem(at: target)
             }

@@ -48,8 +48,8 @@ public struct LeasePolicy: Equatable, Sendable {
     /// CPU seconds per evidence window below which a process counts as quiet.
     public var quietCPUSeconds: Double
     /// A tool's process starts a moment before the hook that reports it is
-    /// stamped. A child started this close to the last event counts as that
-    /// event's tool, so a turn waiting on a silent tool is not called quiet.
+    /// stamped. While a tool is outstanding, a child started this close to its
+    /// hook counts as that tool.
     public var toolStartSlack: TimeInterval
     public var closedTurnMemory: Int
     /// How long a session with no open work stays listed.
@@ -104,6 +104,11 @@ public struct TurnLease: Equatable, Sendable {
     public var openedAt: Date
     public var lastActivityAt: Date
     public var state: TurnLeaseState
+    /// Tools reported as started and not yet as finished, and when the first
+    /// of them started. A turn waiting on a tool is not abandoned while the
+    /// tool's process is alive, however long ago other activity moved on.
+    public var toolsOutstanding = 0
+    public var toolOutstandingSince: Date?
 }
 
 public struct BackgroundHold: Equatable, Sendable {
@@ -217,7 +222,20 @@ public final class LeaseEngine {
                 sessions[index].subagents[subagentID] = eventTime
             }
             // An unseen turn means the app started mid-turn, so it may open one.
-            openOrRefreshTurn(turnID, at: index, now: now, activityAt: eventTime, canOpen: true, isExplicitStart: false)
+            // A subagent's events do not reopen a closed turn: its work is held
+            // as a subagent, and nothing would close the turn again.
+            let key = openOrRefreshTurn(
+                turnID,
+                at: index,
+                now: now,
+                activityAt: eventTime,
+                canOpen: true,
+                canReopen: event.subagentID == nil,
+                isExplicitStart: false
+            )
+            if let key {
+                noteTool(event.event, in: key, at: index, eventTime: eventTime)
+            }
 
         case .waitingForUser:
             guard let index = sessionIndex(agent: event.agent, sessionID: sessionID) else {
@@ -263,6 +281,14 @@ public final class LeaseEngine {
                 // This turn already ended. Hooks run in the background and can
                 // arrive out of order or more than once; a late or repeated end
                 // event must not touch whatever turn is running now.
+                if event.event == .turnFinished, event.occurredAt != nil,
+                   let after = sessions[index].reopenableAfter[turnID], eventTime >= after {
+                    // A later `Stop` for the same turn. Work stamped before it
+                    // is over too, even if that work has yet to arrive, and
+                    // its count of background tasks is the current one.
+                    sessions[index].reopenableAfter[turnID] = eventTime
+                    applyBackgroundReport(event, at: index, now: now)
+                }
                 return
             }
 
@@ -461,7 +487,7 @@ public final class LeaseEngine {
                 }
 
                 let silence = now.timeIntervalSince(turn.lastActivityAt)
-                switch isQuiet(processEvidence, since: turn.lastActivityAt) {
+                switch isQuiet(processEvidence, since: turn.lastActivityAt, toolSince: turn.toolOutstandingSince) {
                 case .some(true):
                     if silence >= policy.staleAfter {
                         closeTurnKey(key, at: index, reason: .stale, now: now)
@@ -689,26 +715,29 @@ public final class LeaseEngine {
         return abs(lhsStart.timeIntervalSince(rhsStart)) < 1
     }
 
+    /// Returns the key of the turn that was opened or refreshed, if any.
+    @discardableResult
     private func openOrRefreshTurn(
         _ turnID: String?,
         at index: Int,
         now: Date,
         activityAt: Date,
         canOpen: Bool,
+        canReopen: Bool = true,
         isExplicitStart: Bool
-    ) {
+    ) -> String? {
         if let turnID {
             if let turn = sessions[index].turns[turnID] {
                 sessions[index].turns[turnID]!.lastActivityAt = max(turn.lastActivityAt, activityAt)
                 sessions[index].turns[turnID]!.state = .working
-                return
+                return turnID
             }
             guard canOpen else {
-                return
+                return nil
             }
             if sessions[index].closedTurnIDs.contains(turnID) {
-                guard let after = sessions[index].reopenableAfter[turnID], activityAt > after else {
-                    return
+                guard canReopen, let after = sessions[index].reopenableAfter[turnID], activityAt > after else {
+                    return nil
                 }
                 sessions[index].closedTurnIDs.removeAll { $0 == turnID }
                 sessions[index].reopenableAfter[turnID] = nil
@@ -730,25 +759,25 @@ public final class LeaseEngine {
                 lastActivityAt: activityAt,
                 state: .working
             )
-            return
+            return turnID
         }
 
         // No turn id: fall back to one implicit turn per session.
         if let openKey = sessions[index].turns.keys.sorted().first {
             sessions[index].turns[openKey]!.lastActivityAt = max(sessions[index].turns[openKey]!.lastActivityAt, activityAt)
             sessions[index].turns[openKey]!.state = .working
-            return
+            return openKey
         }
         guard canOpen else {
-            return
+            return nil
         }
         if !isExplicitStart,
            let lastCloseAt = sessions[index].lastCloseAt,
            now.timeIntervalSince(lastCloseAt) < policy.lateEventWindow {
-            return
+            return nil
         }
         if !isExplicitStart, sessions[index].lastCloseReason == .releasedByUser {
-            return
+            return nil
         }
         sessions[index].turns[Self.implicitTurnID] = TurnLease(
             id: Self.implicitTurnID,
@@ -759,6 +788,25 @@ public final class LeaseEngine {
         if isExplicitStart {
             sessions[index].background = nil
         }
+        return Self.implicitTurnID
+    }
+
+    private func noteTool(_ kind: HookAdapterEventKind, in key: String, at index: Int, eventTime: Date) {
+        guard var turn = sessions[index].turns[key] else {
+            return
+        }
+        if kind == .toolStarted {
+            if turn.toolsOutstanding == 0 {
+                turn.toolOutstandingSince = eventTime
+            }
+            turn.toolsOutstanding += 1
+        } else if kind == .toolFinishedContinuing || kind == .toolFailedContinuing {
+            turn.toolsOutstanding = max(0, turn.toolsOutstanding - 1)
+            if turn.toolsOutstanding == 0 {
+                turn.toolOutstandingSince = nil
+            }
+        }
+        sessions[index].turns[key] = turn
     }
 
     private func resolvedOpenTurnKey(_ turnID: String?, at index: Int) -> String? {
@@ -820,6 +868,8 @@ public final class LeaseEngine {
         }
         sessions[index].subagents = [:]
         sessions[index].background = nil
+        // The whole session ended or was released; nothing from it reopens.
+        sessions[index].reopenableAfter = [:]
         if !keepManualHold {
             sessions[index].holdWhileOpen = false
         }
@@ -867,12 +917,18 @@ public final class LeaseEngine {
     }
 
     /// Nil when there is not enough evidence to say either way.
-    private func isQuiet(_ evidence: ProcessEvidence?, since lastActivityAt: Date) -> Bool? {
+    private func isQuiet(_ evidence: ProcessEvidence?, since lastActivityAt: Date, toolSince: Date? = nil) -> Bool? {
         guard let evidence else {
             return nil
         }
-        if let newestDescendantStart = evidence.newestDescendantStart,
-           newestDescendantStart > lastActivityAt.addingTimeInterval(-policy.toolStartSlack) {
+        // A child started after the last event is a running tool. So is one
+        // started since the oldest tool still outstanding, give or take the
+        // moment between a tool starting and its hook being stamped.
+        var threshold = lastActivityAt
+        if let toolSince {
+            threshold = min(threshold, toolSince.addingTimeInterval(-policy.toolStartSlack))
+        }
+        if let newestDescendantStart = evidence.newestDescendantStart, newestDescendantStart > threshold {
             return false
         }
         guard let cpuSeconds = evidence.cpuSecondsInWindow else {

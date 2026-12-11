@@ -489,6 +489,49 @@ struct LidModeTests {
         #expect(manager.restoredValues == [0])
     }
 
+    @Test func turningOffOrUninstallingDoesNotLoseAnOlderVersionsRecord() throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agentwake-legacy-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let paths = AgentWakePaths(applicationSupportDirectory: directory)
+        try writeLegacyRecord(at: paths)
+        let helper = FakeHelper()
+        helper.systemValue = 1
+        // The new helper is not installed yet, as on a fresh upgrade.
+        helper.error = .notInstalled
+        let manager = RecordingHelperManager()
+        manager.restoreError = AgentWakeHelperError.unavailable("cancelled")
+        func makeServices() -> AgentWakeServices {
+            AgentWakeServices(
+                lidHelperClient: helper,
+                privilegedHelperManager: manager,
+                lidSafetyInputProvider: { _ in
+                    LidSafetyInput(isOnBattery: false, batteryPercent: 100, thermalPressure: .nominal, temperature: .unavailable)
+                },
+                readDisablesleep: { helper.systemValue },
+                paths: paths
+            )
+        }
+
+        // The administrator prompt is cancelled each time.
+        let services = makeServices()
+        #expect(throws: (any Error).self) { try services.disableClosedLidMode() }
+        #expect(throws: UninstallFailure.self) { try services.uninstall(removeSettings: true) }
+        #expect(manager.unregisterCount == 0)
+        // Even a direct turn-off leaves 0.3's record for the next launch.
+        _ = try? services.closedLidModeController.disarm()
+        #expect(helper.systemValue == 1)
+
+        let relaunched = makeServices()
+        #expect(relaunched.closedLidModeController.lidSleepLeftDisabledByOlderVersion() == 0)
+
+        manager.restoreError = nil
+        manager.onRestore = { helper.systemValue = $0 }
+        let summary = try relaunched.uninstall(removeSettings: true)
+        #expect(summary.first == "Lid sleep restored")
+        #expect(helper.systemValue == 0)
+        #expect(manager.restoredValues == [0])
+    }
+
     @Test func anOlderVersionsRecordIsDroppedWhenLidSleepIsAlreadyBack() throws {
         let helper = FakeHelper()
         let (_, _, clock, paths) = try makeController(helper: helper)

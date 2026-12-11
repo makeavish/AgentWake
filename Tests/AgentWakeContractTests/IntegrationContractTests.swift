@@ -480,6 +480,36 @@ struct IntegrationContractTests {
         #expect(String(decoding: try Data(contentsOf: real), as: UTF8.self).contains("AgentWakeHookAdapter"))
     }
 
+    @Test func cleaningASymlinkedTomlThatHeldOnlyOurBlockLeavesValidToml() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dotfiles = directory.appendingPathComponent("dotfiles")
+        let home = directory.appendingPathComponent("home")
+        try FileManager.default.createDirectory(at: dotfiles, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let real = dotfiles.appendingPathComponent("config.toml")
+        let link = home.appendingPathComponent("config.toml")
+        let legacy = """
+        # BEGIN com.agentwake.integration.codex-cli.v1
+        [[hooks.Stop]]
+        [[hooks.Stop.hooks]]
+        type = "command"
+        command = "old"
+        # END com.agentwake.integration.codex-cli.v1
+        """
+        try Data(legacy.utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+
+        let patcher = CodexConfigPatcher()
+        let plan = try patcher.removalPlan(currentData: try Data(contentsOf: link))
+        try IntegrationConfigWriter.write(plan, to: link)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: link.path)
+        #expect(attributes[.type] as? FileAttributeType == .typeSymbolicLink)
+        let left = String(decoding: try Data(contentsOf: real), as: UTF8.self)
+        #expect(left.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "an empty file is valid TOML; `{}` is not")
+    }
+
     @Test func managerInstallsCodexHooksAndCleansUpLegacyBlock() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

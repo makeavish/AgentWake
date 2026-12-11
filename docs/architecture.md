@@ -59,8 +59,12 @@ ran, and that time decides what a late event means:
   the same `prompt_id` while it does. This was checked against Claude Code 2.1.
 - An end event for a turn that already ended is ignored instead of being
   applied to whatever is running now.
-- A turn closed by the quiet backstop reopens if it reports again. A turn ended
-  by a failure, an interrupt, the user or its process exiting does not.
+- A turn closed by the quiet backstop or the 24-hour ceiling reopens if it
+  reports again: both are guesses that the turn was abandoned, and an event
+  from it proves otherwise. A turn ended by a failure, an interrupt, Release
+  Now, an idle notification, the session ending or its process exiting does not.
+- A subagent's events never reopen its parent's turn. Its work is held as a
+  subagent or as background work.
 
 Because holds are keyed by session, one session's `Stop` cannot release
 another's, even in the same process.
@@ -79,9 +83,10 @@ Three things cover that:
 3. **Quiet backstop.** A turn with no hook events for 30 minutes is closed only
    if its process tree used almost no CPU over the last five minutes and has no
    child process that started after the last hook. A running tool is such a
-   child, however little CPU it uses. Its process starts a moment before its
-   hook is stamped, so a child started up to five seconds before the last hook
-   counts too.
+   child, however little CPU it uses. While a tool has been reported as started
+   and not yet as finished, a child started since that tool's hook counts too,
+   however long ago other activity moved on. A tool's process starts a moment
+   before its hook is stamped, so five seconds of slack are allowed there.
 
 There is deliberately no short timer. Measured over 4,567 past Claude Code turns
 on the author's machine, 47% contained a stretch of more than 90 seconds with

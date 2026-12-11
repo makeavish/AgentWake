@@ -458,6 +458,68 @@ struct LeaseEngineTests {
         #expect(!holds(engine, 91 * 60))
     }
 
+    @Test func aSilentToolOutlivingOtherActivityKeepsTheTurnOpen() {
+        // Tool A starts and goes quiet. Tool B, run alongside it, reports a
+        // minute later, long after A's process started.
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.toolStarted, occurredAt: at(10)), at: at(10))
+        engine.apply(event(.toolStarted, occurredAt: at(11)), at: at(11))
+        engine.apply(event(.toolFinishedContinuing, occurredAt: at(70)), at: at(70))
+        let toolAStillRunning = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: at(9.95))
+        for minute in stride(from: 2, through: 90, by: 1) {
+            engine.refresh(at: at(Double(minute) * 60)) { _ in toolAStillRunning }
+        }
+        #expect(holds(engine, 90 * 60))
+
+        // Once A reports too, an old child no longer counts as a running tool.
+        engine.apply(event(.toolFinishedContinuing, occurredAt: at(91 * 60)), at: at(91 * 60))
+        engine.refresh(at: at(125 * 60)) { _ in toolAStillRunning }
+        #expect(!holds(engine, 125 * 60))
+    }
+
+    @Test func aChildFromBeforeThePromptIsNotARunningTool() {
+        // An MCP server started with the session, three seconds before the prompt.
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        let server = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: at(-3))
+        engine.refresh(at: at(31 * 60)) { _ in server }
+        #expect(!holds(engine, 31 * 60))
+    }
+
+    @Test func aLaterStopSeenBeforeTheWorkItEndedStillEndsThatWork() {
+        // Stop, continued work, final Stop; the work's hook is read last.
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.turnFinished, occurredAt: at(10)), at: at(10))
+        engine.apply(event(.turnFinished, occurredAt: at(20)), at: at(20))
+        engine.apply(event(.toolFinishedContinuing, occurredAt: at(15)), at: at(21))
+        #expect(!holds(engine, 22))
+    }
+
+    @Test func releaseNowIsNotUndoneByWorkAfterAStop() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.turnFinished, backgroundAgents: 1, occurredAt: at(10)), at: at(10))
+        #expect(holds(engine, 11), "a background agent is still running")
+        engine.releaseAll(at: at(20))
+        engine.apply(event(.toolStarted, occurredAt: at(25)), at: at(25))
+        #expect(!holds(engine, 26))
+    }
+
+    @Test func aBackgroundSubagentsToolsDoNotReopenTheFinishedTurn() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.subagentStarted, subagent: "bg", occurredAt: at(5)), at: at(5))
+        engine.apply(event(.turnFinished, backgroundAgents: 1, occurredAt: at(10)), at: at(10))
+        engine.apply(event(.toolStarted, subagent: "bg", occurredAt: at(12)), at: at(12))
+        #expect(engine.sessions.first?.turns.isEmpty == true)
+        #expect(holds(engine, 13), "held as background work, not as a reopened turn")
+        engine.apply(event(.subagentFinished, subagent: "bg", occurredAt: at(30)), at: at(30))
+        engine.apply(event(.turnFinished, backgroundAgents: 0, occurredAt: at(31)), at: at(31))
+        #expect(!holds(engine, 32))
+    }
+
     @Test func aTurnClosedAsAbandonedReopensWhenItReportsAgain() {
         let engine = LeaseEngine()
         engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))

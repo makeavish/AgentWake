@@ -441,6 +441,11 @@ public final class ClosedLidModeController: @unchecked Sendable {
     }
 
     private func save() {
+        // 0.3's record lives in this file. It is the only note that lid sleep
+        // is still owed a restore, so it is not overwritten until that is done.
+        guard lock.withLock({ legacyRestoreValue == nil }) else {
+            return
+        }
         let state = lock.withLock { persisted }
         guard let data = try? JSONEncoder().encode(state) else {
             return
