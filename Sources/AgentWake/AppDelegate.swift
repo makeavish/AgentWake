@@ -14,9 +14,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarApp = app
         app.start()
 
-        // The 0.3 helper ran as root from inside this app bundle. Stop that as
-        // soon as the new version starts, whether or not Lid-Closed Awake is used.
+        // A development copy leaves the installed app's helper and the lid
+        // setting alone.
+        guard !isDevelopmentCopy else {
+            return
+        }
         DispatchQueue.global(qos: .utility).async {
+            services.restoreLidSleepLeftByOlderVersion()
+            // The 0.3 helper ran as root from inside this app bundle. Stop that
+            // as soon as the new version starts, whether or not Lid-Closed Awake
+            // is used.
             services.privilegedHelperManager.removeLegacyServiceRegistration()
         }
     }

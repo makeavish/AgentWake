@@ -44,16 +44,26 @@ A turn is a lease, keyed by agent, session and turn. Claude Code supplies
 | Prompt submitted | Opens a lease. Closes any turn in the same session that never got its end signal |
 | Tool start or finish, model request | Refreshes the lease. Opens one if the turn has not been seen, which is how a turn already running at launch is picked up |
 | Permission prompt | Marks the turn as waiting. It holds for 15 minutes, then stops holding until work resumes |
-| Stop, failure, interrupt | Closes the turn it names, or everything the session has open if it names none. Ignored if that turn already ended |
+| Stop, failure, interrupt | Closes the turn it names, or everything the session has open if it names none. Ignored if that turn already ended. Remembered even if it is the first event seen from a session |
 | Idle notification, session end | Closes everything the session has open |
 | Subagent start and stop | Hold while a subagent runs, including after its parent's turn ends |
 | Agent process exits | Closes everything for that process, immediately |
 
-A turn that has closed is remembered and never reopens, so a tool event that
-arrives after `Stop` cannot bring the hold back. Hooks run in the background and
-can arrive out of order or more than once, so an end event for a turn that
-already ended is ignored instead of being applied to whatever is running now. Because holds are keyed by
-session, one session's `Stop` cannot release another's, even in the same process.
+A turn that has closed is remembered. Hooks run in the background and can
+arrive out of order or more than once, so every event carries the time its hook
+ran, and that time decides what a late event means:
+
+- A tool event stamped before the turn's `Stop` is a straggler and is ignored.
+- A tool event stamped after it reopens the turn. `Stop` is not always final:
+  another Stop hook, or `/goal`, can send Claude Code back to work, and it keeps
+  the same `prompt_id` while it does. This was checked against Claude Code 2.1.
+- An end event for a turn that already ended is ignored instead of being
+  applied to whatever is running now.
+- A turn closed by the quiet backstop reopens if it reports again. A turn ended
+  by a failure, an interrupt, the user or its process exiting does not.
+
+Because holds are keyed by session, one session's `Stop` cannot release
+another's, even in the same process.
 
 Claude Code's `Stop` reports the background tasks still running. Background
 agents keep the session held; a background shell alone holds for 30 minutes.
@@ -68,8 +78,10 @@ Three things cover that:
    prompt for about a minute. Codex has an `Interrupt` hook.
 3. **Quiet backstop.** A turn with no hook events for 30 minutes is closed only
    if its process tree used almost no CPU over the last five minutes and has no
-   child process that started after the last hook. A running tool is a child
-   process started after the last hook, however little CPU it uses.
+   child process that started after the last hook. A running tool is such a
+   child, however little CPU it uses. Its process starts a moment before its
+   hook is stamped, so a child started up to five seconds before the last hook
+   counts too.
 
 There is deliberately no short timer. Measured over 4,567 past Claude Code turns
 on the author's machine, 47% contained a stretch of more than 90 seconds with

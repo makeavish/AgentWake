@@ -86,6 +86,7 @@ public enum MenuBarModel {
         currentState: AgentWakeState,
         sessionSummary: String? = nil,
         closedLidStatus: ClosedLidStatus? = nil,
+        closedLidArmed: Bool = false,
         closedLidActionInFlight: Bool = false,
         protectableDetectedSessionCount: Int = 0,
         isSleepProtectionPaused: Bool = false,
@@ -160,7 +161,11 @@ public enum MenuBarModel {
                 )
             )
 
-            if closedLidStatus.isOn {
+            // The switch can be on while the status shows something else, for
+            // example when another tool is holding lid sleep off. It must still
+            // be possible to turn it off.
+            let canTurnOff = closedLidStatus.isOn || closedLidArmed
+            if canTurnOff {
                 items.append(
                     MenuBarItem(
                         title: "Turn Off Lid-Closed Awake",
@@ -170,7 +175,7 @@ public enum MenuBarModel {
                     )
                 )
             }
-            if !closedLidStatus.isOn || closedLidStatus == .needsHelper {
+            if !canTurnOff || closedLidStatus == .needsHelper {
                 items.append(
                     MenuBarItem(
                         title: closedLidStatus == .needsHelper ? "Install Lid-Closed Awake Helper..." : "Turn On Lid-Closed Awake",

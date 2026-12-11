@@ -69,6 +69,12 @@ struct MenuBarModelTests {
         #expect(snapshot.statusItemIcon.baseSystemImageName == "moon")
     }
 
+    @Test func theSwitchCanBeTurnedOffWhileAnotherToolHoldsLidSleep() {
+        let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .heldByOther, closedLidArmed: true)
+        #expect(item(.closedLidDisable, in: snapshot)?.isEnabled == true)
+        #expect(item(.closedLidEnable, in: snapshot) == nil)
+    }
+
     @Test func lidControlsAreDisabledWhileAChangeIsInFlight() {
         let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .off, closedLidActionInFlight: true)
         #expect(item(.closedLidEnable, in: snapshot)?.isEnabled == false)

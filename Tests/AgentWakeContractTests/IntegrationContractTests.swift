@@ -449,6 +449,37 @@ struct IntegrationContractTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: home.path) == ["settings.json"])
     }
 
+    @Test func removingTheOnlyHooksFromASymlinkedFileKeepsTheLink() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dotfiles = directory.appendingPathComponent("dotfiles")
+        let home = directory.appendingPathComponent("home")
+        try FileManager.default.createDirectory(at: dotfiles, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let real = dotfiles.appendingPathComponent("hooks.json")
+        let link = home.appendingPathComponent("hooks.json")
+        try Data("{}".utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+
+        let patcher = CodexHooksPatcher()
+        try IntegrationConfigWriter.write(
+            try patcher.installPlan(currentData: try Data(contentsOf: link), adapterPath: adapterPath),
+            to: link
+        )
+        try IntegrationConfigWriter.write(try patcher.removalPlan(currentData: try Data(contentsOf: link)), to: link)
+
+        #expect(FileManager.default.fileExists(atPath: real.path), "the file the link points at is kept")
+        #expect(!String(decoding: try Data(contentsOf: real), as: UTF8.self).contains("AgentWakeHookAdapter"))
+
+        try IntegrationConfigWriter.write(
+            try patcher.installPlan(currentData: try Data(contentsOf: link), adapterPath: adapterPath),
+            to: link
+        )
+        let attributes = try FileManager.default.attributesOfItem(atPath: link.path)
+        #expect(attributes[.type] as? FileAttributeType == .typeSymbolicLink, "the link survives a reinstall")
+        #expect(String(decoding: try Data(contentsOf: real), as: UTF8.self).contains("AgentWakeHookAdapter"))
+    }
+
     @Test func managerInstallsCodexHooksAndCleansUpLegacyBlock() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

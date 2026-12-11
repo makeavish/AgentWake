@@ -83,6 +83,7 @@ final class MenuBarApp: NSObject {
             currentState: currentState,
             sessionSummary: services.agentMonitor.sessionSummaryMessage(),
             closedLidStatus: services.closedLidModeController.status(),
+            closedLidArmed: services.closedLidModeController.isArmed,
             closedLidActionInFlight: closedLidModeActionInFlight,
             protectableDetectedSessionCount: services.agentMonitor.protectableDetectedSessionCount,
             isSleepProtectionPaused: isSleepProtectionPaused,

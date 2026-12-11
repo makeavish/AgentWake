@@ -442,6 +442,77 @@ struct LidModeTests {
         #expect(relaunched.status() == .armedIdle)
     }
 
+    // MARK: - Upgrade from 0.3
+
+    /// What 0.3 left on disk when it died with its closed-lid mode on.
+    private func writeLegacyRecord(at paths: AgentWakePaths, phase: String = "active") throws {
+        let url = paths.closedLidModeStateURL
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let record = #"{"previousDisablesleep":0,"enabledAt":786000000,"phase":"\#(phase)"}"#
+        try Data(record.utf8).write(to: url)
+    }
+
+    @Test func lidSleepLeftDisabledByAnOlderVersionIsRestoredNotCalledAnotherTools() throws {
+        let helper = FakeHelper()
+        let (_, _, clock, paths) = try makeController(helper: helper)
+        try writeLegacyRecord(at: paths)
+        helper.systemValue = 1
+
+        let controller = ClosedLidModeController(paths: paths, helper: helper, readDisablesleep: { helper.systemValue }, now: { clock.now })
+        controller.reconcile(shouldHold: false)
+        #expect(controller.lidSleepLeftDisabledByOlderVersion() == 0)
+        if case .unknown(let reason) = controller.status() {
+            #expect(reason.contains("earlier version"))
+        } else {
+            Issue.record("expected the leftover setting to be reported, got \(controller.status())")
+        }
+
+        // The prompt was cancelled: nothing changes and it is still owed.
+        let refusing = RecordingHelperManager()
+        refusing.restoreError = AgentWakeHelperError.unavailable("cancelled")
+        #expect(throws: AgentWakeHelperError.self) {
+            try AgentWakeServices.restoreLidSleepLeftByOlderVersion(controller: controller, helperManager: refusing)
+        }
+        #expect(helper.systemValue == 1)
+        #expect(controller.lidSleepLeftDisabledByOlderVersion() == 0)
+
+        let manager = RecordingHelperManager()
+        manager.onRestore = { helper.systemValue = $0 }
+        #expect(try AgentWakeServices.restoreLidSleepLeftByOlderVersion(controller: controller, helperManager: manager))
+        #expect(helper.systemValue == 0)
+        #expect(controller.status() == .off)
+
+        // 0.3's record is gone, so a relaunch owes nothing.
+        let relaunched = ClosedLidModeController(paths: paths, helper: helper, readDisablesleep: { helper.systemValue }, now: { clock.now })
+        #expect(relaunched.lidSleepLeftDisabledByOlderVersion() == nil)
+        #expect(try !AgentWakeServices.restoreLidSleepLeftByOlderVersion(controller: relaunched, helperManager: manager))
+        #expect(manager.restoredValues == [0])
+    }
+
+    @Test func anOlderVersionsRecordIsDroppedWhenLidSleepIsAlreadyBack() throws {
+        let helper = FakeHelper()
+        let (_, _, clock, paths) = try makeController(helper: helper)
+        try writeLegacyRecord(at: paths)
+
+        let controller = ClosedLidModeController(paths: paths, helper: helper, readDisablesleep: { helper.systemValue }, now: { clock.now })
+        let manager = RecordingHelperManager()
+        #expect(try !AgentWakeServices.restoreLidSleepLeftByOlderVersion(controller: controller, helperManager: manager))
+        #expect(manager.restoredValues.isEmpty, "no prompt when there is nothing to restore")
+        #expect(controller.status() == .off)
+    }
+
+    @Test func anotherToolsSettingIsNotMistakenForAnOlderVersions() throws {
+        let helper = FakeHelper()
+        let (_, _, clock, paths) = try makeController(helper: helper)
+        try writeLegacyRecord(at: paths, phase: "pending")
+        helper.systemValue = 1
+
+        let controller = ClosedLidModeController(paths: paths, helper: helper, readDisablesleep: { helper.systemValue }, now: { clock.now })
+        controller.reconcile(shouldHold: false)
+        #expect(controller.lidSleepLeftDisabledByOlderVersion() == nil)
+        #expect(controller.status() == .heldByOther)
+    }
+
     @Test func quittingWithNothingHeldDoesNotTouchTheHelper() throws {
         let (controller, helper, _, _) = try makeController()
         try controller.shutdown()
@@ -752,6 +823,17 @@ final class FixedStatusClient: LidHelperClient, @unchecked Sendable {
 
 final class RecordingHelperManager: AgentWakePrivilegedHelperManaging, @unchecked Sendable {
     private(set) var unregisterCount = 0
+    private(set) var restoredValues: [Int] = []
+    var restoreError: Error?
+    var onRestore: ((Int) -> Void)?
+
+    func restoreLidSleep(to value: Int) throws {
+        if let restoreError {
+            throw restoreError
+        }
+        restoredValues.append(value)
+        onRestore?(value)
+    }
 
     func installState() -> LidHelperInstallState {
         .ready

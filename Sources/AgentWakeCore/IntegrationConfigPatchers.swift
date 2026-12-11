@@ -570,7 +570,16 @@ public enum IntegrationConfigWriter {
         }
 
         if plan.patchedData.isEmpty, plan.operation == .remove {
-            if exists {
+            guard exists else {
+                return
+            }
+            let type = try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+            if type == .typeSymbolicLink {
+                // The file is a symlink, usually into a dotfiles folder. Deleting
+                // what it points at would leave the link dangling, and the next
+                // install would replace the link with a plain file.
+                try AtomicFileWriter.write(Data("{}\n".utf8), to: target, fileManager: fileManager)
+            } else {
                 try fileManager.removeItem(at: target)
             }
             return

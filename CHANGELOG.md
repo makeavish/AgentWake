@@ -12,7 +12,9 @@ Detection:
   90-second and 30-minute timers that released the Mac mid-turn are gone.
 - Holds are tracked per session and turn, so finishing one Codex thread no
   longer releases another in the same process.
-- A late tool event can no longer bring back a hold after `Stop`.
+- A late tool event can no longer bring back a hold after `Stop`. Work that
+  really continues after a `Stop`, as with `/goal` or another tool's Stop hook,
+  is held.
 - The agent process is found from the hook's ancestors and watched for exit,
   instead of by matching binary names. This fixes Claude Code from the native
   installer and Codex hosted inside ChatGPT.app.
@@ -60,7 +62,9 @@ Other:
 
 Upgrading from 0.3: Codex will ask you to approve the hooks again. The old
 helper is removed the first time the new version starts or you turn on
-Lid-Closed Awake, which asks for your password once.
+Lid-Closed Awake, which asks for your password once. If 0.3 quit unexpectedly
+while its closed-lid mode was on and left lid sleep disabled, the new version
+asks for your password at launch to turn lid sleep back on.
 
 ## v0.3.0 - 2026-06-02
 

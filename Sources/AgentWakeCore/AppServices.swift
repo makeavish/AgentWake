@@ -234,6 +234,31 @@ public final class AgentWakeServices: @unchecked Sendable {
         lifecycleComponents.reversed().forEach { $0.stop() }
     }
 
+    /// Puts lid sleep back if AgentWake 0.3 left it disabled. Shows one
+    /// administrator prompt when there is something to restore. Call at launch,
+    /// before the 0.3 helper is removed.
+    public func restoreLidSleepLeftByOlderVersion() {
+        do {
+            let restored = try Self.restoreLidSleepLeftByOlderVersion(
+                controller: closedLidModeController,
+                helperManager: privilegedHelperManager
+            )
+            if restored {
+                logStore.append(
+                    kind: .helperChange,
+                    message: "Restored lid sleep that an earlier version left disabled",
+                    metadata: ["operation": "legacy-restore"]
+                )
+            }
+        } catch {
+            logStore.append(
+                kind: .helperChange,
+                message: "Lid sleep left disabled by an earlier version was not restored",
+                metadata: ["operation": "legacy-restore-failed", "error": error.localizedDescription]
+            )
+        }
+    }
+
     /// Turns Lid-Closed Awake on, installing or updating the helper first if needed.
     @discardableResult
     public func enableClosedLidMode() throws -> String {
@@ -285,11 +310,32 @@ public final class AgentWakeServices: @unchecked Sendable {
 
     // MARK: - Shared steps
 
+    /// AgentWake 0.3 changed the lid setting itself. If it died while its
+    /// closed-lid mode was on, lid sleep stayed disabled and only 0.3's record
+    /// says so. This version would read that as another tool's setting and
+    /// leave it alone, so it is put back first. Returns whether anything was
+    /// restored.
+    @discardableResult
+    static func restoreLidSleepLeftByOlderVersion(
+        controller: ClosedLidModeController,
+        helperManager: any AgentWakePrivilegedHelperManaging
+    ) throws -> Bool {
+        guard let value = controller.lidSleepLeftDisabledByOlderVersion() else {
+            return false
+        }
+        try helperManager.restoreLidSleep(to: value)
+        guard controller.lidSleepLeftDisabledByOlderVersion() == nil else {
+            throw ClosedLidModeError.releaseFailed("lid sleep is still disabled. Run: sudo pmset disablesleep \(value)")
+        }
+        return true
+    }
+
     private static func enableClosedLidMode(
         controller: ClosedLidModeController,
         helperManager: any AgentWakePrivilegedHelperManaging,
         safetyMonitor: ClosedLidSafetyMonitor
     ) throws -> String {
+        try restoreLidSleepLeftByOlderVersion(controller: controller, helperManager: helperManager)
         // Install the helper if it is missing, and replace it if it is not the
         // build this app ships.
         if helperManager.installState() != .ready {

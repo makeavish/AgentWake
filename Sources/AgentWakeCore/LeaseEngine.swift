@@ -47,6 +47,10 @@ public struct LeasePolicy: Equatable, Sendable {
     public var lateEventWindow: TimeInterval
     /// CPU seconds per evidence window below which a process counts as quiet.
     public var quietCPUSeconds: Double
+    /// A tool's process starts a moment before the hook that reports it is
+    /// stamped. A child started this close to the last event counts as that
+    /// event's tool, so a turn waiting on a silent tool is not called quiet.
+    public var toolStartSlack: TimeInterval
     public var closedTurnMemory: Int
     /// How long a session with no open work stays listed.
     public var idleSessionRetention: TimeInterval
@@ -60,6 +64,7 @@ public struct LeasePolicy: Equatable, Sendable {
         backgroundAgentCap: TimeInterval = 6 * 60 * 60,
         lateEventWindow: TimeInterval = 10,
         quietCPUSeconds: Double = 0.5,
+        toolStartSlack: TimeInterval = 5,
         closedTurnMemory: Int = 64,
         idleSessionRetention: TimeInterval = 60 * 60
     ) {
@@ -71,6 +76,7 @@ public struct LeasePolicy: Equatable, Sendable {
         self.backgroundAgentCap = backgroundAgentCap
         self.lateEventWindow = lateEventWindow
         self.quietCPUSeconds = quietCPUSeconds
+        self.toolStartSlack = toolStartSlack
         self.closedTurnMemory = closedTurnMemory
         self.idleSessionRetention = idleSessionRetention
     }
@@ -142,6 +148,9 @@ public struct SessionLease: Equatable, Identifiable, Sendable {
     public var lastCloseReason: LeaseCloseReason?
     public var lastCloseAt: Date?
     var closedTurnIDs: [String]
+    /// Closed turns that later work may reopen, with the time that work must
+    /// come after. A turn missing from here stays closed.
+    var reopenableAfter: [String: Date] = [:]
 
     public var hasOpenWork: Bool {
         !turns.isEmpty || !subagents.isEmpty || background != nil || holdWhileOpen
@@ -183,6 +192,10 @@ public final class LeaseEngine {
         }
 
         lastEventAtByAgent[event.agent] = now
+        // When the hook ran, which can be well before it is read here: hooks
+        // run in the background, and events wait in the spool while the app is
+        // not running.
+        let eventTime = min(event.occurredAt ?? now, now)
         let sessionID = sessionIdentifier(for: event)
         let turnID = turnIdentifier(for: event)
 
@@ -195,17 +208,16 @@ public final class LeaseEngine {
         case .turnStarted, .agentResumed:
             let index = ensureSession(agent: event.agent, sessionID: sessionID, at: now)
             noteEvent(event, at: index, now: now)
-            openOrRefreshTurn(turnID, at: index, now: now, canOpen: true, isExplicitStart: true)
+            openOrRefreshTurn(turnID, at: index, now: now, activityAt: eventTime, canOpen: true, isExplicitStart: true)
 
         case .toolStarted, .toolFinishedContinuing, .toolFailedContinuing, .activity:
             let index = ensureSession(agent: event.agent, sessionID: sessionID, at: now)
             noteEvent(event, at: index, now: now)
             if let subagentID = event.subagentID, sessions[index].subagents[subagentID] != nil {
-                sessions[index].subagents[subagentID] = now
+                sessions[index].subagents[subagentID] = eventTime
             }
             // An unseen turn means the app started mid-turn, so it may open one.
-            // A turn that already closed never reopens.
-            openOrRefreshTurn(turnID, at: index, now: now, canOpen: true, isExplicitStart: false)
+            openOrRefreshTurn(turnID, at: index, now: now, activityAt: eventTime, canOpen: true, isExplicitStart: false)
 
         case .waitingForUser:
             guard let index = sessionIndex(agent: event.agent, sessionID: sessionID) else {
@@ -234,7 +246,12 @@ public final class LeaseEngine {
             // (Codex's legacy notify reports only a turn).
             let index: Int?
             if event.integrationSessionId?.isEmpty == false {
-                index = sessionIndex(agent: event.agent, sessionID: sessionID)
+                // An end event can be the first thing seen from a session. Keep
+                // it, so that its start arriving late does not open a hold for
+                // work that is already over.
+                index = turnID == nil
+                    ? sessionIndex(agent: event.agent, sessionID: sessionID)
+                    : ensureSession(agent: event.agent, sessionID: sessionID, at: now)
             } else {
                 index = turnID.flatMap { sessionIndex(agent: event.agent, holdingTurn: $0) }
             }
@@ -254,7 +271,11 @@ public final class LeaseEngine {
             if event.integrationSessionId?.isEmpty == false {
                 adoptAncestry(from: event, at: index)
             }
-            closeTurn(turnID, at: index, reason: reason, now: now)
+            // `Stop` is not always final: another Stop hook, or `/goal`, can send
+            // the agent back to work under the same turn id. Work stamped after
+            // this `Stop` reopens the turn; a straggler stamped before it does not.
+            let finishedAt = event.event == .turnFinished && event.occurredAt != nil ? eventTime : nil
+            closeTurn(turnID, at: index, reason: reason, now: now, reopenableAfter: finishedAt)
 
             if event.event == .turnFinished {
                 applyBackgroundReport(event, at: index, now: now)
@@ -301,7 +322,7 @@ public final class LeaseEngine {
         for index in sessions.indices where sessions[index].process == process {
             if sessions[index].processConfirmed || sessions[index].origin == .manual {
                 closeEverything(at: index, reason: .processExited, now: now, keepManualHold: false)
-                sessions[index].process = nil
+                forgetProcess(at: index)
                 continue
             }
 
@@ -313,9 +334,18 @@ public final class LeaseEngine {
                 sessions[index].process = next
             } else {
                 closeEverything(at: index, reason: .processExited, now: now, keepManualHold: false)
-                sessions[index].process = nil
+                forgetProcess(at: index)
             }
         }
+    }
+
+    /// The agent is gone, so its ancestors say nothing about what runs this
+    /// session next. Kept, a resume from the same shell would share only the
+    /// shell with them, and the shell would be taken for the agent.
+    private func forgetProcess(at index: Int) {
+        sessions[index].process = nil
+        sessions[index].processConfirmed = false
+        sessions[index].candidateAncestry = []
     }
 
     // MARK: - Manual controls
@@ -663,17 +693,25 @@ public final class LeaseEngine {
         _ turnID: String?,
         at index: Int,
         now: Date,
+        activityAt: Date,
         canOpen: Bool,
         isExplicitStart: Bool
     ) {
         if let turnID {
-            if sessions[index].turns[turnID] != nil {
-                sessions[index].turns[turnID]!.lastActivityAt = now
+            if let turn = sessions[index].turns[turnID] {
+                sessions[index].turns[turnID]!.lastActivityAt = max(turn.lastActivityAt, activityAt)
                 sessions[index].turns[turnID]!.state = .working
                 return
             }
-            guard canOpen, !sessions[index].closedTurnIDs.contains(turnID) else {
+            guard canOpen else {
                 return
+            }
+            if sessions[index].closedTurnIDs.contains(turnID) {
+                guard let after = sessions[index].reopenableAfter[turnID], activityAt > after else {
+                    return
+                }
+                sessions[index].closedTurnIDs.removeAll { $0 == turnID }
+                sessions[index].reopenableAfter[turnID] = nil
             }
             if isExplicitStart {
                 // A session runs one turn at a time. A new prompt means any turn
@@ -686,13 +724,18 @@ public final class LeaseEngine {
                 // The turn was opened before its id was known.
                 sessions[index].turns[Self.implicitTurnID] = nil
             }
-            sessions[index].turns[turnID] = TurnLease(id: turnID, openedAt: now, lastActivityAt: now, state: .working)
+            sessions[index].turns[turnID] = TurnLease(
+                id: turnID,
+                openedAt: activityAt,
+                lastActivityAt: activityAt,
+                state: .working
+            )
             return
         }
 
         // No turn id: fall back to one implicit turn per session.
         if let openKey = sessions[index].turns.keys.sorted().first {
-            sessions[index].turns[openKey]!.lastActivityAt = now
+            sessions[index].turns[openKey]!.lastActivityAt = max(sessions[index].turns[openKey]!.lastActivityAt, activityAt)
             sessions[index].turns[openKey]!.state = .working
             return
         }
@@ -709,8 +752,8 @@ public final class LeaseEngine {
         }
         sessions[index].turns[Self.implicitTurnID] = TurnLease(
             id: Self.implicitTurnID,
-            openedAt: now,
-            lastActivityAt: now,
+            openedAt: activityAt,
+            lastActivityAt: activityAt,
             state: .working
         )
         if isExplicitStart {
@@ -731,10 +774,17 @@ public final class LeaseEngine {
     /// An end event that names a turn closes that turn, plus the unnamed turn
     /// if one was opened before its id was known. An end event with no turn id
     /// closes everything the session has open.
-    private func closeTurn(_ turnID: String?, at index: Int, reason: LeaseCloseReason, now: Date) {
+    private func closeTurn(
+        _ turnID: String?,
+        at index: Int,
+        reason: LeaseCloseReason,
+        now: Date,
+        reopenableAfter: Date? = nil
+    ) {
         let keys: [String]
         if let turnID {
             rememberClosed(turnID, at: index)
+            sessions[index].reopenableAfter[turnID] = reopenableAfter
             keys = [turnID, Self.implicitTurnID]
         } else {
             keys = Array(sessions[index].turns.keys)
@@ -753,6 +803,11 @@ public final class LeaseEngine {
         sessions[index].turns[key] = nil
         if key != Self.implicitTurnID {
             rememberClosed(key, at: index)
+            if reason == .stale || reason == .expired {
+                // Closed on a guess that the turn was abandoned. A later event
+                // from it proves otherwise.
+                sessions[index].reopenableAfter[key] = now
+            }
         }
         sessions[index].lastCloseReason = reason
         sessions[index].lastCloseAt = now
@@ -781,6 +836,9 @@ public final class LeaseEngine {
         sessions[index].closedTurnIDs.append(turnID)
         let overflow = sessions[index].closedTurnIDs.count - policy.closedTurnMemory
         if overflow > 0 {
+            for forgotten in sessions[index].closedTurnIDs.prefix(overflow) {
+                sessions[index].reopenableAfter[forgotten] = nil
+            }
             sessions[index].closedTurnIDs.removeFirst(overflow)
         }
     }
@@ -813,7 +871,8 @@ public final class LeaseEngine {
         guard let evidence else {
             return nil
         }
-        if let newestDescendantStart = evidence.newestDescendantStart, newestDescendantStart > lastActivityAt {
+        if let newestDescendantStart = evidence.newestDescendantStart,
+           newestDescendantStart > lastActivityAt.addingTimeInterval(-policy.toolStartSlack) {
             return false
         }
         guard let cpuSeconds = evidence.cpuSecondsInWindow else {

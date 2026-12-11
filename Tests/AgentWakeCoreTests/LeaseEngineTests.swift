@@ -19,7 +19,8 @@ struct LeaseEngineTests {
         subagent: String? = nil,
         ancestry: [ProcessRef]? = nil,
         backgroundAgents: Int? = nil,
-        backgroundOther: Int? = nil
+        backgroundOther: Int? = nil,
+        occurredAt: Date? = nil
     ) -> HookAdapterEvent {
         HookAdapterEvent(
             agent: agent,
@@ -30,7 +31,8 @@ struct LeaseEngineTests {
             subagentID: subagent,
             ancestry: ancestry ?? [agentProcess],
             backgroundAgentTasks: backgroundAgents,
-            backgroundOtherTasks: backgroundOther
+            backgroundOtherTasks: backgroundOther,
+            occurredAt: occurredAt
         )
     }
 
@@ -402,6 +404,98 @@ struct LeaseEngineTests {
         #expect(engine.aggregateHoldState(at: at(62)).isManuallyKeepingAwake)
         engine.refresh(at: at(201))
         #expect(!holds(engine, 201))
+    }
+
+    // MARK: - Found in review
+
+    @Test func workAfterAStopUnderTheSameTurnReopensIt() {
+        // Another Stop hook, or `/goal`, can send Claude back to work. Claude
+        // keeps the same prompt id for that work (seen with Claude Code 2.1).
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.toolStarted, occurredAt: at(2)), at: at(2))
+        engine.apply(event(.turnFinished, occurredAt: at(10)), at: at(10))
+        #expect(!holds(engine, 11))
+
+        engine.apply(event(.toolStarted, occurredAt: at(12)), at: at(12))
+        #expect(holds(engine, 13), "the agent went back to work")
+
+        engine.apply(event(.turnFinished, occurredAt: at(20)), at: at(20))
+        #expect(!holds(engine, 21))
+
+        // A hook from before the last Stop that is only read now is a straggler.
+        engine.apply(event(.toolFinishedContinuing, occurredAt: at(15)), at: at(22))
+        #expect(!holds(engine, 23))
+    }
+
+    @Test func anEndEventSeenFirstKeepsItsLateStartFromOpeningAHold() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnFinished, occurredAt: at(5)), at: at(6))
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(7))
+        engine.apply(event(.toolFinishedContinuing, occurredAt: at(3)), at: at(8))
+        #expect(!holds(engine, 9))
+    }
+
+    @Test func aTurnWaitingOnASilentToolIsNotCalledQuiet() {
+        // The tool's process starts a moment before its hook is stamped and
+        // read. It then sleeps for an hour with no CPU use and no hooks.
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.toolStarted, occurredAt: at(10)), at: at(10.4))
+        let sleeping = ProcessEvidence(
+            cpuSecondsInWindow: 0,
+            windowSeconds: 300,
+            newestDescendantStart: at(9.95)
+        )
+        for minute in stride(from: 1, through: 90, by: 1) {
+            engine.refresh(at: at(Double(minute) * 60)) { _ in sleeping }
+        }
+        #expect(holds(engine, 90 * 60))
+
+        // With the tool gone and nothing else running, the backstop applies.
+        let idle = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: nil)
+        engine.refresh(at: at(91 * 60)) { _ in idle }
+        #expect(!holds(engine, 91 * 60))
+    }
+
+    @Test func aTurnClosedAsAbandonedReopensWhenItReportsAgain() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        let idle = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: nil)
+        engine.refresh(at: at(31 * 60)) { _ in idle }
+        #expect(!holds(engine, 31 * 60))
+
+        engine.apply(event(.toolFinishedContinuing, occurredAt: at(40 * 60)), at: at(40 * 60))
+        #expect(holds(engine, 40 * 60 + 1))
+    }
+
+    @Test func aTurnReleasedByTheUserStaysReleased() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, occurredAt: at(0)), at: at(0))
+        engine.releaseAll(at: at(5))
+        engine.apply(event(.toolStarted, occurredAt: at(8)), at: at(8))
+        #expect(!holds(engine, 9))
+    }
+
+    @Test func aResumeFromTheSameShellWatchesTheNewAgentNotTheShell() {
+        let shell = ProcessRef(pid: 100, startTime: at(-5000))
+        let firstAgent = ProcessRef(pid: 200, startTime: at(-100))
+        let secondAgent = ProcessRef(pid: 300, startTime: at(50))
+        func hook(_ pid: Int32) -> ProcessRef { ProcessRef(pid: pid, startTime: at(0)) }
+
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, ancestry: [firstAgent, shell]), at: at(0))
+        engine.apply(event(.toolStarted, ancestry: [firstAgent, shell]), at: at(1))
+        #expect(engine.sessions.first?.process == firstAgent)
+        engine.processExited(firstAgent, at: at(10))
+        #expect(!holds(engine, 11))
+
+        engine.apply(event(.turnStarted, turn: "turn-2", ancestry: [secondAgent, shell]), at: at(60))
+        engine.apply(event(.toolStarted, turn: "turn-2", ancestry: [secondAgent, shell]), at: at(61))
+        #expect(engine.sessions.first?.process == secondAgent)
+
+        engine.processExited(secondAgent, at: at(70))
+        #expect(!holds(engine, 71), "the new agent crashed; the surviving shell is not the agent")
     }
 
     @Test func finishedSessionsAreForgottenAfterAWhile() {

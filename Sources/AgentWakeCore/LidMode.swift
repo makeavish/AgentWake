@@ -129,6 +129,14 @@ public final class ClosedLidModeController: @unchecked Sendable {
         var cutoffAt: Date?
     }
 
+    /// What AgentWake 0.3 kept in this same file while it had lid sleep
+    /// disabled. 0.3 changed the setting itself, with nothing to put it back if
+    /// the app died.
+    private struct LegacyState: Decodable {
+        var previousDisablesleep: Int
+        var phase: String
+    }
+
     private let paths: AgentWakePaths
     private let helper: LidHelperClient
     private let readDisablesleep: () throws -> Int
@@ -143,6 +151,8 @@ public final class ClosedLidModeController: @unchecked Sendable {
     private var lastHoldWantedAt: Date?
     private var lastOtherCheckAt: Date?
     private var lastError: String?
+    /// The value 0.3 meant to restore, while that restore is still owed.
+    private var legacyRestoreValue: Int?
 
     public init(
         paths: AgentWakePaths = .defaultPaths(),
@@ -161,6 +171,11 @@ public final class ClosedLidModeController: @unchecked Sendable {
             self.persisted = state
         } else {
             self.persisted = PersistedState(armed: false)
+            if let data = try? Data(contentsOf: paths.closedLidModeStateURL),
+               let legacy = try? JSONDecoder().decode(LegacyState.self, from: data),
+               legacy.phase == "active", legacy.previousDisablesleep == 0 {
+                self.legacyRestoreValue = legacy.previousDisablesleep
+            }
         }
     }
 
@@ -191,6 +206,9 @@ public final class ClosedLidModeController: @unchecked Sendable {
             }
             if let reason = persisted.cutoffReason {
                 return .cutoff(reason)
+            }
+            if legacyRestoreValue != nil {
+                return .unknown(reason: "an earlier version of AgentWake left lid sleep disabled. Choose Turn On, or reopen AgentWake, and approve the prompt to restore it.")
             }
             if heldByOther {
                 return .heldByOther
@@ -225,6 +243,24 @@ public final class ClosedLidModeController: @unchecked Sendable {
 
     public func currentDisablesleepValue() throws -> Int {
         try readDisablesleep()
+    }
+
+    /// The value lid sleep must be put back to because AgentWake 0.3 left it
+    /// disabled, or nil when nothing is owed. Reads `pmset`.
+    public func lidSleepLeftDisabledByOlderVersion() -> Int? {
+        guard let value = lock.withLock({ legacyRestoreValue }) else {
+            return nil
+        }
+        guard let current = try? readDisablesleep(), current == value else {
+            return value
+        }
+        // Already back, by this app or by hand. Drop 0.3's record.
+        lock.withLock {
+            legacyRestoreValue = nil
+            heldByOther = false
+        }
+        save()
+        return nil
     }
 
     // MARK: - Changing state

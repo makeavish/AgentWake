@@ -448,10 +448,11 @@ private final class SettingsViewController: NSViewController {
             : services.closedLidModeController.statusMessage()
         closedLidSafetyWarningLabel.stringValue = ClosedLidUserFacingCopy.safetyNotice(settings: services.settingsStore.settings.safety)
         enableClosedLidButton.title = closedLidStatus == .needsHelper ? "Install Helper..." : "Turn On"
+        let canTurnOff = closedLidStatus.isOn || services.closedLidModeController.isArmed
         enableClosedLidButton.isEnabled = !closedLidActionInFlight
-            && (!closedLidStatus.isOn || closedLidStatus == .needsHelper)
+            && (!canTurnOff || closedLidStatus == .needsHelper)
             && closedLidStatus != .heldByOther
-        disableClosedLidButton.isEnabled = !closedLidActionInFlight && closedLidStatus.isOn
+        disableClosedLidButton.isEnabled = !closedLidActionInFlight && canTurnOff
         refreshSafetyControls()
 
         let snapshots = Dictionary(

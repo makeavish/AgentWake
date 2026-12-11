@@ -208,6 +208,10 @@ public enum UnixSocketIO {
 
 public extension AgentWakePrivilegedHelperManaging {
     func removeLegacyServiceRegistration() {}
+
+    func restoreLidSleep(to value: Int) throws {
+        throw AgentWakeHelperError.unavailable("This copy of AgentWake cannot change the lid sleep setting.")
+    }
 }
 
 public enum LidHelperInstallState: Equatable, Sendable {
@@ -226,6 +230,9 @@ public protocol AgentWakePrivilegedHelperManaging: Sendable {
     func repair() throws -> String
     /// Removes the helper. Shows one administrator prompt if one is installed.
     func unregister() throws -> String
+    /// Sets `pmset disablesleep` directly, without the helper. Shows one
+    /// administrator prompt. Only for the setting AgentWake 0.3 left behind.
+    func restoreLidSleep(to value: Int) throws
 }
 
 /// Installs, updates and removes the helper.
@@ -355,6 +362,16 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
             prompt: "AgentWake wants to remove its Lid-Closed Awake helper."
         )
         return "Helper: removed"
+    }
+
+    public func restoreLidSleep(to value: Int) throws {
+        guard value == 0 || value == 1 else {
+            throw AgentWakeHelperError.unavailable("Refusing to set disablesleep to \(value).")
+        }
+        try runAdministratorShellScript(
+            ["/usr/bin/pmset disablesleep \(value)"],
+            prompt: "AgentWake wants to turn lid sleep back on. An earlier version left it disabled."
+        )
     }
 
     /// AgentWake 0.3 registered its helper with Service Management, which ran
