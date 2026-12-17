@@ -18,7 +18,7 @@ The editor follows symlinks and preserves unrelated hooks. Before changing an ex
 
 Start a fresh local session. Open `/hooks` and compare the installed command with the one in AgentWake. In Codex, approve the matching entries, including `UserPromptSubmit` and `Stop`. Ask the agent a short question and wait for the reply to finish.
 
-AgentWake looks for both events from the same turn after installation. A session launch or a completion message alone can’t verify a connection. During first setup, **Finish Later** leaves the check in the menu. Choose **Don’t Remind Me** to keep the connection and leave the check in Settings only. If the check stalls, use **Settings → Agents → Check Files**. A checkmark for a previous turn records a past success. Start a new task and watch Activity to see whether events are arriving now.
+AgentWake looks for both events from the same turn after installation. A session launch or a completion message alone can’t verify a connection. During first setup, **Finish Later** leaves the check in the menu. Choose **Don’t Remind Me** to keep the connection and leave the check in Settings only. If the check stalls, use **Settings → Agents → Check Files**. Codex can withdraw hook approvals between launches. AgentWake shows **Waiting for work** until a work event arrives in this run, even if a previous check succeeded. Settings shows the time of the last work event. A completion notification alone won’t update it.
 
 Turn off monitoring for an agent to ignore its events while leaving its commands installed. **Disconnect** removes its AgentWake hooks. A future launch won’t silently reinstall them.
 

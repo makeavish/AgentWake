@@ -250,7 +250,9 @@ final class WakeModel: ObservableObject {
 
     func verification(_ agent: AgentKind) -> ConnectionCheck {
         guard let state = snapshot.settings.integrationStates[agent.id], state.status == .installed else { return .waiting }
-        if let date = state.verifiedTurnAt { return .verified(date) }
+        if let date = state.verifiedTurnAt, agent != .codexCLI || snapshot.lastEvent(for: agent) != nil {
+            return .verified(date)
+        }
         return services.agentMonitor.connectionCheck(agent, installedAt: state.updatedAt)
     }
 

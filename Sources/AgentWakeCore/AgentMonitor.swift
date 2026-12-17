@@ -14,6 +14,8 @@ public struct AgentActivitySnapshot: Equatable, Sendable {
     public var protectableProcessCount: Int
     public var rows: [SessionSummaryRow] = []
     public var recent: [RunEvent] = []
+    /// Codex counts only work signals, never a legacy completion.
+    public var lastEventAtByAgent: [AgentKind: Date] = [:]
 }
 
 /// A bounded, in-memory summary. Never contains paths, text or session identifiers.
@@ -483,7 +485,8 @@ public final class AgentMonitor: AppLifecycleComponent {
                 summary: summary(for: activity.rows, availableProcesses: activity.protectable.count),
                 protectableProcessCount: activity.protectable.count,
                 rows: activity.rows,
-                recent: recent.sorted { $0.time > $1.time }
+                recent: recent.sorted { $0.time > $1.time },
+                lastEventAtByAgent: engine.lastEventAtByAgent
             )
         }
     }

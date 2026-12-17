@@ -7,6 +7,8 @@
   setup later from the menu bar.
 - Verify each connection with a complete task. Keep existing connections on
   upgrade. Check, pause, repair or disconnect either agent in Settings.
+- Keep the Codex work signal from 0.4.2. Settings shows the last work
+  time, and the menu points to `/hooks` if only completions arrive.
 - See active work, time left for a reply and recent endings in a redesigned
   menu and Activity window. Local input alerts are optional and off by default.
 - Use Step Away for a plugged-in desk session with a fixed end time. The

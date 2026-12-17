@@ -113,6 +113,23 @@ public struct MenuBarModel: Equatable, Sendable {
         settings.setup ?? (settings.hasCompletedOnboarding ? nil : SetupProgress(.welcome))
     }
 
+    // A completed test can survive a restart. Codex can revoke hook trust
+    // in between, so show current delivery independently of that history.
+    public func lastEvent(for agent: AgentKind) -> Date? {
+        guard let saved = settings.integrationStates[agent.id], saved.status == .installed,
+              settings.agents.contains(where: { $0.id == agent.id && $0.isEnabled }),
+              settings.integrationSuppressions[agent.id]?.doNotAutoInstall != true,
+              let date = activity.lastEventAtByAgent[agent], date >= saved.updatedAt else { return nil }
+        return date
+    }
+
+    public var waitingForCodexWork: Bool {
+        let id = AgentKind.codexCLI.id
+        return settings.integrationStates[id]?.status == .installed &&
+            settings.agents.contains { $0.id == id && $0.isEnabled } &&
+            settings.integrationSuppressions[id]?.doNotAutoInstall != true && lastEvent(for: .codexCLI) == nil
+    }
+
     public var sessions: [SessionLine] {
         let rows = activity.rows.filter { $0.activity != nil && $0.activity != .idle }
         let counts = Dictionary(grouping: rows, by: \.agent)

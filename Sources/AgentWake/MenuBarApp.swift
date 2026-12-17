@@ -464,10 +464,19 @@ struct MenuHeader: View {
                     HStack {
                         Text(agent.displayName).fontWeight(.medium)
                         Spacer()
-                        Text(setup.pending(in: snapshot.settings).contains(agent) ? "Needs verification" : "Connected")
-                            .foregroundStyle(.secondary)
+                        if agent == .codexCLI && snapshot.waitingForCodexWork {
+                            Text("Check /hooks").foregroundStyle(.secondary)
+                        } else {
+                            Text(setup.pending(in: snapshot.settings).contains(agent) ? "Needs verification" : "Connected")
+                                .foregroundStyle(.secondary)
+                        }
                     }.accessibilityElement(children: .combine)
                 }
+            }
+            if snapshot.waitingForCodexWork && !snapshot.paused &&
+                !(sessions.isEmpty && snapshot.setup?.page == .verify && snapshot.setup?.selected.contains(.codexCLI) == true) {
+                Divider()
+                Text("Codex · Waiting for work · Check /hooks").foregroundStyle(.secondary)
             }
         }
         .font(.system(size: 12))

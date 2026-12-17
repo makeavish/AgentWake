@@ -173,6 +173,7 @@ struct EventPipelineTests {
             monitor.applyIntegrationEvent(event, at: now)
         }
         #expect(monitor.lastEventAt(for: .codexCLI) == nil)
+        #expect(monitor.activitySnapshot().lastEventAtByAgent[.codexCLI] == nil)
         #expect(monitor.summaryRows().isEmpty)
         #expect(monitor.protectableDetectedSessionCount == 0)
         #expect(monitor.protectDetectedSessions(at: now) == 0)
@@ -189,6 +190,7 @@ struct EventPipelineTests {
             ), at: now)
         }
         #expect(monitor.lastEventAt(for: .codexCLI) == nil)
+        #expect(monitor.activitySnapshot().lastEventAtByAgent[.codexCLI] == nil)
         #expect(monitor.summaryRows().isEmpty)
         let workTime = now.addingTimeInterval(-30)
         var work = HookAdapterEvent(
@@ -197,6 +199,7 @@ struct EventPipelineTests {
         )
         monitor.applyIntegrationEvent(work, at: now)
         #expect(monitor.lastEventAt(for: .codexCLI) == workTime)
+        #expect(monitor.activitySnapshot().lastEventAtByAgent[.codexCLI] == workTime)
         #expect(monitor.sessionSummaryMessage() == "1 session kept awake")
         work.occurredAt = workTime.addingTimeInterval(-10)
         monitor.applyIntegrationEvent(work, at: now)
@@ -204,6 +207,7 @@ struct EventPipelineTests {
         work.occurredAt = now
         monitor.applyIntegrationEvent(work, at: now)
         #expect(monitor.lastEventAt(for: .codexCLI) == workTime)
+        #expect(monitor.activitySnapshot().lastEventAtByAgent[.codexCLI] == workTime)
         #expect(!monitor.aggregateHoldState.shouldHold)
         #expect(monitor.summaryRows().isEmpty)
     }

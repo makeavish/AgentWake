@@ -248,6 +248,16 @@ private struct AgentPreference: View {
         case nil: return ("Checking…", "Checking the current commands on this Mac.", false)
         }
         if !enabled { return ("Monitoring off", "The commands are still installed.", false) }
+        if agent == .codexCLI {
+            guard let last = model.snapshot.lastEvent(for: agent) else {
+                return ("Waiting for work", "Run a task in Codex. If it’s already working, check AgentWake in /hooks.", false)
+            }
+            let time = WakeTime.time(last, relativeTo: model.snapshot.now)
+            if saved?.verifiedTurnAt == nil {
+                return ("Receiving work", "Last work event at \(time). Finish a task to verify both hooks.", false)
+            }
+            return ("Connected", "Last work event at \(time).", false)
+        }
         if let date = saved?.verifiedTurnAt {
             return ("Connected", "First complete turn \(WakeTime.elapsed(date, at: model.snapshot.now)).", false)
         }
@@ -266,7 +276,8 @@ private struct AgentPreference: View {
                 Spacer()
                 if value.warning {
                     Label(value.title, systemImage: "exclamationmark.triangle").foregroundStyle(Color.caution)
-                } else if installed && enabled && saved?.verifiedTurnAt != nil && model.health[agent] == .current {
+                } else if installed && enabled && saved?.verifiedTurnAt != nil && model.health[agent] == .current &&
+                            (agent != .codexCLI || model.snapshot.lastEvent(for: agent) != nil) {
                     Label(value.title, systemImage: "checkmark.circle.fill")
                 } else {
                     Text(value.title).foregroundStyle(Color.subtext)

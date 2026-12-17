@@ -181,6 +181,27 @@ struct MenuBarModelTests {
         #expect(menu.controls.contains { $0.action == .pause && $0.title.contains("Turn Off Automatic Mode") })
     }
 
+    @Test func codexHistoryCannotMaskMissingWorkHooksAfterRelaunchOrReinstall() {
+        var menu = model()
+        let id = AgentKind.codexCLI.id
+        let installed = now.addingTimeInterval(-3600)
+        #expect(!menu.waitingForCodexWork)
+        var saved = IntegrationState(agentID: id, status: .installed, integrationID: "codex", updatedAt: installed)
+        saved.firstEventAt = installed
+        saved.verifiedTurnAt = installed
+        menu.settings.integrationStates[id] = saved
+        #expect(menu.waitingForCodexWork)
+        menu.activity.lastEventAtByAgent[.codexCLI] = installed.addingTimeInterval(-1)
+        #expect(menu.waitingForCodexWork)
+        menu.activity.lastEventAtByAgent[.codexCLI] = now
+        #expect(!menu.waitingForCodexWork)
+        #expect(menu.lastEvent(for: .codexCLI) == now)
+        menu.activity.lastEventAtByAgent = [:]
+        #expect(menu.waitingForCodexWork)
+        menu.settings.integrationSuppressions[id] = .init()
+        #expect(!menu.waitingForCodexWork)
+    }
+
     @Test func recoveryGoesToOnlyTheMissingAgent() {
         var menu = model()
         menu.settings.setup = SetupProgress(.verify, selected: [.claudeCode, .codexCLI])
