@@ -71,6 +71,7 @@ struct TaskPreviewTests {
         try h.hook("Stop", session: "one")
         #expect(h.live == [one: "Test the menu", two: "Review the guide"])
         try h.hook("Stop", session: "two")
+        try h.hook("PostModelRequest", session: "two")
         #expect(h.live == [one: "Test the menu"])
         #expect(h.monitor.aggregateHoldState.heldSessionIDs.count == 1)
         #expect(h.monitor.activitySnapshot().taskPreviews.isEmpty)

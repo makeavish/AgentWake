@@ -4,6 +4,7 @@
 
 - See the start of your latest message under each active conversation in the menu and Activity. Enable **Show task previews** in General settings. Previews stay in memory and are off by default.
 - Remove Step Away from the menu, Activity and Settings. Start Desk Session appears for current agent work when plugged in with automatic mode off. Pause AgentWake and End Closed-Lid Mode stay in the menu.
+- Fix a race where a late Codex model response could keep the Mac awake after its turn ended.
 - Check Lid Sleep opens the latest reading in Lid & Safety when paused or when a check is needed. Failed restores have a direct retry.
 - Choose **Open at login** during setup to start AgentWake in the menu bar when you sign in. Existing login preferences stay the same.
 - Hover over menu commands for help.

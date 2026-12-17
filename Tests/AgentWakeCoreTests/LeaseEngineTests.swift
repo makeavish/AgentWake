@@ -189,6 +189,42 @@ struct LeaseEngineTests {
         #expect(!holds(engine, 3))
     }
 
+    @Test func delayedCodexModelResponseCannotReviveAStoppedTurn() {
+        let engine = LeaseEngine()
+        func send(_ kind: HookAdapterEventKind, _ turn: String, _ seconds: Double) {
+            engine.apply(event(kind, agent: .codexCLI, turn: turn, occurredAt: at(seconds)), at: at(seconds))
+        }
+        send(.turnStarted, "A", 0)
+        send(.turnFinished, "A", 1)
+        send(.activity, "A", 1.264) // PostModelRequest can run after Stop.
+        #expect(!holds(engine, 2))
+        #expect(engine.sessions.first?.lastEventKind == .turnFinished)
+        #expect(engine.lastEventAtByAgent[.codexCLI] == at(0))
+
+        send(.turnStarted, "B", 3)
+        send(.activity, "A", 20)
+        #expect(engine.sessions.first?.turns.count == 1)
+        #expect(engine.sessions.first?.turns["B"] != nil)
+        send(.turnFinished, "B", 21)
+        #expect(!holds(engine, 22))
+
+        send(.toolStarted, "B", 23) // Genuine follow-up work still counts.
+        #expect(holds(engine, 24))
+        send(.turnFinished, "B", 25)
+        #expect(!holds(engine, 26))
+    }
+
+    @Test func codexModelResponseStillFindsUnseenAndTimedOutWork() {
+        let engine = LeaseEngine()
+        engine.apply(event(.activity, agent: .codexCLI, occurredAt: at(0)), at: at(0))
+        #expect(holds(engine, 1))
+        let idle = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: nil)
+        engine.refresh(at: at(31 * 60)) { _ in idle }
+        #expect(!holds(engine, 31 * 60))
+        engine.apply(event(.activity, agent: .codexCLI, occurredAt: at(32 * 60)), at: at(32 * 60))
+        #expect(holds(engine, 32 * 60))
+    }
+
     @Test func aLateToolEventCannotReopenAFinishedTurn() {
         let engine = LeaseEngine()
         engine.apply(event(.turnStarted), at: at(0))

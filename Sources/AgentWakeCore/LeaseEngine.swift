@@ -163,9 +163,13 @@ public struct SessionLease: Equatable, Identifiable, Sendable {
     public var lastCloseReason: LeaseCloseReason?
     public var lastCloseAt: Date?
     var closedTurnIDs: [String]
-    /// Closed turns that later work may reopen, with the time that work must
-    /// come after. A turn missing from here stays closed.
-    var reopenableAfter: [String: Date] = [:]
+    /// A timeout is an estimate. An explicit Stop is stronger evidence.
+    struct TurnClosure: Equatable, Sendable {
+        let time: Date
+        let reason: LeaseCloseReason
+    }
+    /// Closed turns that later work may reopen. A turn missing here stays closed.
+    var reopenableAfter: [String: TurnClosure] = [:]
     /// The latest hook time seen from this session.
     var newestEventTime: Date?
 
@@ -225,11 +229,20 @@ public final class LeaseEngine {
         // run in the background, and events wait in the spool while the app is
         // not running.
         let eventTime = min(event.occurredAt ?? now, now)
+        let sessionID = sessionIdentifier(for: event)
+        let turnID = turnIdentifier(for: event)
+        // Codex runs PostModelRequest asynchronously. It can be stamped after
+        // Stop for the very response that ended the turn. Ignore it before it
+        // changes either the hold or the last work time. Model activity still
+        // discovers unseen turns and can recover a turn closed by a timeout.
+        if event.agent == .codexCLI, event.event == .activity, let turnID,
+           let index = sessionIndex(agent: event.agent, sessionID: sessionID),
+           sessions[index].reopenableAfter[turnID]?.reason == .finished {
+            return
+        }
         if event.agent != .codexCLI || event.event.reportsWork {
             lastEventAtByAgent[event.agent] = max(lastEventAtByAgent[event.agent] ?? .distantPast, eventTime)
         }
-        let sessionID = sessionIdentifier(for: event)
-        let turnID = turnIdentifier(for: event)
 
         switch event.event {
         case .sessionStarted:
@@ -314,10 +327,10 @@ public final class LeaseEngine {
                 // arrive out of order or more than once; a late or repeated end
                 // event must not touch whatever turn is running now.
                 if event.event == .turnFinished, event.occurredAt != nil,
-                   let after = sessions[index].reopenableAfter[turnID], eventTime >= after {
+                   let after = sessions[index].reopenableAfter[turnID], eventTime >= after.time {
                     // A later `Stop` for the same turn. Work stamped before it
                     // is over too, even if that work has yet to arrive.
-                    sessions[index].reopenableAfter[turnID] = eventTime
+                    sessions[index].reopenableAfter[turnID] = .init(time: eventTime, reason: .finished)
                     if eventTime >= sessions[index].newestEventTime ?? eventTime {
                         // Nothing newer has been seen from the session, so its
                         // count of background tasks is the current one.
@@ -803,7 +816,7 @@ public final class LeaseEngine {
                 return nil
             }
             if sessions[index].closedTurnIDs.contains(turnID) {
-                guard canReopen, let after = sessions[index].reopenableAfter[turnID], activityAt > after else {
+                guard canReopen, let after = sessions[index].reopenableAfter[turnID], activityAt > after.time else {
                     return nil
                 }
                 sessions[index].closedTurnIDs.removeAll { $0 == turnID }
@@ -908,7 +921,7 @@ public final class LeaseEngine {
         let keys: [String]
         if let turnID {
             rememberClosed(turnID, at: index)
-            sessions[index].reopenableAfter[turnID] = reopenableAfter
+            sessions[index].reopenableAfter[turnID] = reopenableAfter.map { .init(time: $0, reason: reason) }
             keys = [turnID, Self.implicitTurnID]
         } else {
             keys = Array(sessions[index].turns.keys)
@@ -930,7 +943,7 @@ public final class LeaseEngine {
             if reason == .stale || reason == .expired {
                 // Closed on a guess that the turn was abandoned. A later event
                 // from it proves otherwise.
-                sessions[index].reopenableAfter[key] = now
+                sessions[index].reopenableAfter[key] = .init(time: now, reason: reason)
             }
         }
         sessions[index].lastCloseReason = reason
