@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.1 - 2026-12-17
+
+- Fix a Swift 6.3.3 compiler crash when building the Open at login switch
+  with Xcode 26.6. The switch, login preference and lid helper are unchanged.
+
 ## v0.5.0 - 2026-12-17
 
 - Try a one-minute sample before connecting anything. First launch leaves

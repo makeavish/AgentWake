@@ -117,7 +117,7 @@ struct Preferences: View {
                 SettingRow("Open at login", "Start in the menu bar when you sign in.") {
                     Toggle("Open at login", isOn: Binding(
                         get: { model.loginState == .on || model.loginState == .needsApproval },
-                        set: model.setLogin
+                        set: { model.setLogin($0) }
                     )).labelsHidden().toggleStyle(.switch).disabled(model.isolated)
                 }
                 if model.loginState == .needsApproval || model.loginState == .unknown {
