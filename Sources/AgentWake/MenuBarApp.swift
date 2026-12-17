@@ -16,14 +16,14 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
     private var previousStatus: WakeStatus?
     private var setup: MacWindow?
     private var preferences: MacWindow?
-    private var toolbar: PreferencesToolbar?
     private var stepAway: MacWindow?
     private var activity: MacWindow?
     private var hint: NSPopover?
     private var lastCheck = Date.distantPast
     private var services: AgentWakeServices { model.services }
     var hasUsableMenu: Bool {
-        guard let frame = header?.frame, frame.width > 0, frame.height > 0,
+        guard let header, header.frame.width > 0, header.frame.height > 0,
+              header.autoresizingMask.contains(.width),
               statusItem.button?.image?.isTemplate == true else { return false }
         return [MenuAction.stepAway, .settings, .quit].allSatisfy { expected in
             menu.items.contains { ($0.representedObject as? MenuAction) == expected && $0.isEnabled }
@@ -111,7 +111,7 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
     }
 
     private func render(_ state: MenuBarModel) {
-        let status = state.status
+        let status = state.menuHeader.status
         if previousSignal != status.signal {
             statusItem.button?.image = MenuSymbol.image(status.signal)
             previousSignal = status.signal
@@ -151,10 +151,11 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         let view = NSHostingView(rootView: MenuHeader(snapshot: state))
         // Disabling intrinsic sizing gives AppKit a zero-height menu item.
         view.sizingOptions = [.intrinsicContentSize]
+        view.autoresizingMask = [.width]
         view.setFrameSize(view.intrinsicContentSize)
         header = view
         info.view = view
-        info.title = state.status.accessibilityLabel
+        info.title = state.menuHeader.status.accessibilityLabel
         info.isEnabled = false
         menu.addItem(info)
         menu.addItem(.separator())
@@ -166,10 +167,14 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
     private func refreshOpenMenu(_ state: MenuBarModel) {
         if let header {
             header.rootView = MenuHeader(snapshot: state)
-            let size = header.intrinsicContentSize
-            if header.frame.size != size { header.setFrameSize(size) }
+            // AppKit widens the view for commands and keyboard shortcuts.
+            // Preserve that width when the live status changes.
+            let height = header.intrinsicContentSize.height
+            if header.frame.height != height {
+                header.setFrameSize(NSSize(width: header.frame.width, height: height))
+            }
         }
-        menu.items.first?.title = state.status.accessibilityLabel
+        menu.items.first?.title = state.menuHeader.status.accessibilityLabel
         let entries = state.controls + state.footer
         // Avoid replacing the tracking menu or moving the selected command.
         // An action that is no longer valid cannot be invoked.
@@ -187,12 +192,12 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         item.representedObject = entry.action
         item.target = self
         item.isEnabled = entry.enabled
-        if entry.action == .timers || entry.action == .pauseFor {
-            let pause = entry.action == .pauseFor
+        if entry.action == .timers || entry.action == .pause {
+            let pause = entry.action == .pause
             let submenu = NSMenu(title: entry.title)
             submenu.autoenablesItems = false
-            if pause && model.snapshot.lid.automatic {
-                let note = NSMenuItem(title: "Automatic mode stays off after you resume", action: nil, keyEquivalent: "")
+            if pause, let explanation = model.snapshot.pauseNote {
+                let note = NSMenuItem(title: explanation, action: nil, keyEquivalent: "")
                 note.isEnabled = false
                 submenu.addItem(note)
                 submenu.addItem(.separator())
@@ -210,6 +215,8 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
             option("4 Hours", 240)
             if pause {
                 option("Until Tomorrow at 8 AM", -1)
+                submenu.addItem(.separator())
+                option("Until I Resume", 0)
             } else {
                 option("Until Stopped", -1)
                 let count = model.snapshot.activity.protectableProcessCount
@@ -227,8 +234,10 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         guard let action = sender.representedObject as? MenuAction, !model.busy else { return }
         model.refresh()
         guard !model.snapshot.paused else { return }
-        if action == .pauseFor {
-            if sender.tag > 0 {
+        if action == .pause {
+            if sender.tag == 0 {
+                model.pause()
+            } else if sender.tag > 0 {
                 model.pause(minutes: sender.tag)
             } else {
                 let calendar = Calendar.current
@@ -256,9 +265,8 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         case .stepAway: present(.stepAway)
         case .endMode: model.endMode()
         case .stopTimer: model.stopTimer()
-        case .pause: model.pause()
         case .resume: model.resume()
-        case .timers, .pauseFor: break
+        case .timers, .pause: break
         case .repair(let agent): model.manage(agent, verify: false)
         case .settings: openSettings()
         case .quit: NSApp.terminate(nil)
@@ -281,18 +289,15 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
             setup?.close()
             showHint()
         case .settings(let pane):
+            model.pane = pane
             if preferences == nil {
-                let window = MacWindow(title: "AgentWake Settings", size: .init(width: 560, height: 564)) {
-                    Preferences(model: model)
-                }
-                toolbar = PreferencesToolbar(model: model, window: window)
+                let window = Preferences.window(for: model)
                 window.onFocus = { [weak self] in
                     self?.model.updateSettings()
                     self?.notifications.refreshPermission()
                 }
                 preferences = window
             }
-            toolbar?.select(pane)
             preferences?.present()
         case .stepAway:
             if stepAway == nil {
@@ -438,11 +443,10 @@ struct MenuHeader: View {
     let snapshot: MenuBarModel
 
     var body: some View {
-        let status = snapshot.status
-        let sessions = snapshot.sessions
+        let (status, sessions) = snapshot.menuHeader
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
-                MoonTile(signal: status.signal, size: 31)
+                MoonTile(signal: status.signal, size: 34)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(status.title).font(.system(size: 13, weight: .semibold))
                     Text(status.detail).foregroundStyle(.secondary).font(.system(size: 12)).monospacedDigit()
@@ -480,7 +484,8 @@ struct MenuHeader: View {
             }
         }
         .font(.system(size: 12))
-        .padding(.horizontal, 15).padding(.top, 8).padding(.bottom, 4)
-        .frame(width: 296, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 5)
+        .frame(minWidth: 252, maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

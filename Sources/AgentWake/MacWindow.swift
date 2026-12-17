@@ -8,17 +8,23 @@ final class MacWindow: NSWindow, NSWindowDelegate {
     var onClose: () -> Void = {}
     var onFocus: () -> Void = {}
 
-    init<Content: View>(title: String, size: NSSize, @ViewBuilder content: () -> Content) {
+    convenience init<Content: View>(title: String, size: NSSize, @ViewBuilder content: () -> Content) {
+        self.init(title: title, size: size, fullSizeContent: true) { _ in content() }
+    }
+
+    init<Content: View>(title: String, size: NSSize, fullSizeContent: Bool,
+                        @ViewBuilder content: (MacWindow) -> Content) {
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        if fullSizeContent { style.insert(.fullSizeContentView) }
         super.init(contentRect: NSRect(origin: .zero, size: size),
-                   styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
-                   backing: .buffered, defer: false)
+                   styleMask: style, backing: .buffered, defer: false)
         self.title = title
         titlebarAppearsTransparent = true
         titlebarSeparatorStyle = .none
         isReleasedWhenClosed = false
         isMovableByWindowBackground = true
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: content())
+        let host = NSHostingView(rootView: content(self))
         host.sizingOptions = []
         contentView = host
         setContentSize(size)

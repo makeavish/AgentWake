@@ -29,7 +29,7 @@ public struct SessionLine: Equatable, Sendable {
 
 public enum MenuAction: Equatable, Sendable {
     case finishSetup, finishSample, activity, lastRun, stepAway, endMode, stopTimer, timers
-    case pause, pauseFor, resume, repair(AgentKind), settings, quit
+    case pause, resume, repair(AgentKind), settings, quit
 }
 
 public struct MenuEntry: Equatable, Sendable {
@@ -145,7 +145,7 @@ public struct MenuBarModel: Equatable, Sendable {
                     ? "Needs input · \(minutes) min left" : "Needs input · grace ended"
             } else {
                 switch row.activity {
-                case .working: detail = "Turn open"
+                case .working: detail = "Working"
                 case .waitingForUser: detail = "Needs input"
                 case .waitingReleased: detail = "Waiting · released"
                 case .backgroundWork: detail = "Background work"
@@ -231,7 +231,27 @@ public struct MenuBarModel: Equatable, Sendable {
         if lid.automatic { return WakeStatus("Automatic mode ready", "Waiting for agent work", .armed) }
         if sessions.contains(where: \.needsInput) { return WakeStatus("Waiting for input", "Idle sleep allowed", .idle) }
         if setup != nil { return WakeStatus("Setup in progress", "Continue from this menu", .idle) }
-        return WakeStatus("No open turns", "No active sleep requests", .idle)
+        return WakeStatus("AgentWake is idle", "No active sleep requests", .idle)
+    }
+
+    /// Fold a single ordinary task into the heading. Safety and recovery
+    /// messages, deadlines and requests for input always take precedence.
+    public var menuHeader: (status: WakeStatus, rows: [SessionLine]) {
+        let current = status
+        let rows = sessions
+        guard rows.count == 1, let task = rows.first, task.row.activity == .working,
+              task.row.isHolding, !task.needsInput, assertions.isHolding, hold.shouldHold,
+              !hold.isManuallyKeepingAwake, !sample.holding, lid.settlingUntil == nil,
+              lid.deskDeadline == nil, current.signal == .verified || current.signal == .open
+        else { return (current, rows) }
+
+        let agent = task.row.agent == .codexCLI ? "Codex" : task.name
+        let detail = current.signal == .verified ? "Lid sleep is off · Automatic" : "Keep the lid open"
+        return (WakeStatus("Awake for \(agent)", detail, current.signal), [])
+    }
+
+    public var pauseNote: String? {
+        lid.automatic ? "Automatic mode stays off after you resume" : nil
     }
 
     public var controls: [MenuEntry] {
@@ -254,8 +274,7 @@ public struct MenuBarModel: Equatable, Sendable {
         } else {
             if hold.isManuallyKeepingAwake { add(.stopTimer, "Stop Manual Timer") }
             add(.timers, "Keep Awake For")
-            add(.pause, lid.automatic ? "Pause and Turn Off Automatic Mode" : "Pause AgentWake")
-            add(.pauseFor, "Pause For")
+            add(.pause, "Pause AgentWake")
         }
         return items
     }

@@ -2,69 +2,77 @@ import AgentWakeCore
 import ServiceManagement
 import SwiftUI
 
-/// Match the system's Settings window toolbar. AppKit owns selection, focus,
-/// keyboard handling and overflow on Macs with larger control sizes.
-@MainActor
-final class PreferencesToolbar: NSObject, NSToolbarDelegate {
-    private let toolbar = NSToolbar(identifier: "AgentWake.Settings")
-    private let model: WakeModel
-    private let identifiers = SettingsPane.allCases.map { NSToolbarItem.Identifier($0.rawValue) }
+private struct SettingsHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
+}
 
-    init(model: WakeModel, window: MacWindow) {
-        self.model = model
-        super.init()
-        toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
-        toolbar.allowsUserCustomization = false
-        window.toolbarStyle = .preference
-        window.titleVisibility = .hidden
-        window.toolbar = toolbar
-        select(model.pane)
-    }
-
-    func select(_ pane: SettingsPane) {
-        toolbar.selectedItemIdentifier = .init(pane.rawValue)
-        model.pane = pane
-        model.updateSettings()
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard let pane = SettingsPane(rawValue: identifier.rawValue) else { return nil }
-        let item = NSToolbarItem(itemIdentifier: identifier)
-        item.label = pane.rawValue
-        item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.rawValue)
-        item.target = self
-        item.action = #selector(pick(_:))
-        return item
-    }
-
-    @objc private func pick(_ sender: NSToolbarItem) {
-        if let pane = SettingsPane(rawValue: sender.itemIdentifier.rawValue) { select(pane) }
+private extension View {
+    func measureSettingsHeight() -> some View {
+        background(GeometryReader { geometry in
+            Color.clear.preference(key: SettingsHeight.self, value: geometry.size.height)
+        })
     }
 }
 
 struct Preferences: View {
     @ObservedObject var model: WakeModel
+    let fitContent: @MainActor (CGFloat) -> Void
     @ViewState private var removing: AgentKind?
     @ViewState private var report: String?
     @ViewState private var copied = false
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                switch model.pane {
-                case .general: general
-                case .agents: agents
-                case .lid: LidPreferences(model: model)
-                case .support: support
-                }
+    // A preference-style NSToolbar centers the traffic lights in the entire
+    // toolbar on recent macOS. Leave the title bar to AppKit and put the
+    // pane selector in the content area, above the scrolling portion.
+    static func window(for model: WakeModel) -> MacWindow {
+        let window = MacWindow(title: "AgentWake Settings", size: .init(width: 548, height: 410),
+                               fullSizeContent: false) { window in
+            Preferences(model: model) { [weak window] height in
+                guard let window, height > 0 else { return }
+                let top = window.frame.maxY
+                let bounds = window.screen?.visibleFrame
+                let ideal = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: window.frame.width, height: ceil(height)))
+                let target = min(ideal.height, (bounds?.height ?? 664) - 24, 640)
+                guard abs(window.frame.height - target) >= 1 else { return }
+                var frame = window.frame
+                frame.origin.y = top - target
+                frame.size.height = target
+                if let bounds { frame.origin.y = max(frame.origin.y, bounds.minY) }
+                window.setFrame(frame, display: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 18)
+        }
+        window.backgroundColor = NSColor(Color.panel)
+        return window
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Settings pane", selection: $model.pane) {
+                ForEach(SettingsPane.allCases) { pane in Text(pane.rawValue).tag(pane) }
+            }
+            .labelsHidden().pickerStyle(.segmented)
+            .padding(.horizontal, 24).padding(.top, 6).padding(.bottom, 2)
+            .measureSettingsHeight()
+            .onChange(of: model.pane) { _ in model.updateSettings() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch model.pane {
+                    case .general: general
+                    case .agents: agents
+                    case .lid: LidPreferences(model: model)
+                    case .support: support
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22).padding(.top, 17).padding(.bottom, 21)
+                .measureSettingsHeight()
+            }
+            .id(model.pane)
+        }
+        .onPreferenceChange(SettingsHeight.self) { height in
+            // Resize after the layout pass. Keep the top edge and tabs still.
+            Task { @MainActor in fitContent(height) }
         }
         .disabled(model.busy)
         .foregroundStyle(Color.ink)
@@ -104,7 +112,7 @@ struct Preferences: View {
 
     private var general: some View {
         Group {
-            Instrument(title: "AgentWake", subtitle: "Follow agent work from the moon in your menu bar.", size: 53)
+            Instrument(title: "AgentWake", subtitle: "See what’s keeping your Mac awake in the menu bar.", size: 46)
             Surface {
                 SettingRow("Open at login", "Start in the menu bar when you sign in.") {
                     Toggle("Open at login", isOn: Binding(
@@ -124,8 +132,8 @@ struct Preferences: View {
                     )).labelsHidden().toggleStyle(.switch).disabled(model.isolated)
                 }
                 Divider()
-                SettingRow("Menu bar", "Find AgentWake among your menu bar items.") {
-                    Button("Show Moon") { model.route(.showMoon) }
+                SettingRow("Menu bar icon", "Highlight the moon in the menu bar.") {
+                    Button("Show Icon") { model.route(.showMoon) }
                 }
             }
             Surface {
@@ -157,7 +165,7 @@ struct Preferences: View {
                     AgentPreference(model: model, agent: agent, remove: { removing = agent })
                 }
             }
-            Text("Monitoring pauses just this agent. Disconnect removes its AgentWake hooks. Every repair shows the proposed changes first.")
+            Text("Turn off monitoring to pause one agent. Disconnect removes its AgentWake hooks.")
                 .font(.system(size: 12)).foregroundStyle(Color.subtext).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -262,7 +270,7 @@ private struct AgentPreference: View {
             return ("Connected", "First complete turn \(WakeTime.elapsed(date, at: model.snapshot.now)).", false)
         }
         if case .started = model.verification(agent) {
-            return ("Turn open", "Waiting for this task to finish.", false)
+            return ("Task in progress", "Waiting for this task to finish.", false)
         }
         return ("Needs verification", "Check /hooks in \(agent.displayName) and run a short task.", false)
     }

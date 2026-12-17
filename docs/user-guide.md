@@ -28,7 +28,7 @@ With the lid open, AgentWake asks macOS to prevent idle system sleep. The displa
 
 Two conversations in one process count separately. **Keep Awake For** also lets you keep a detected process awake between turns. Closing a chat tab may leave its host process running. A manual timer by itself never starts Closed-Lid Mode.
 
-Open **Show Activity** for current work or **Show Last Run** for recent endings since launch. The last 20 endings are kept in memory. See [how the engine handles quiet or abandoned turns](architecture.md).
+For one working agent the menu names the agent directly, for example **Awake for Codex**. With several tasks open, each gets its own row. Open **Show Activity** for current work or **Show Last Run** for recent endings since launch. The last 20 endings are kept in memory. See [how the engine handles quiet or abandoned turns](architecture.md).
 
 ## Closed-Lid Mode
 
@@ -41,7 +41,7 @@ For one session, plug in the Mac, leave it on a hard surface with airflow, and s
 - A desk session follows the conversations active when you requested it. Starting unrelated work won’t extend it. The helper ends the request on loss of external power, even if the app stops responding.
 - For ongoing use, **Settings → Lid & Safety → Automatic mode** follows agent work across sessions and restarts. It can work on battery down to your chosen floor. Turn off automatic mode to request a single desk session.
 - Both modes normally allow about two minutes after work ends for the next turn to start. The approved deadline and safety limits still apply. **End Closed-Lid Mode** asks for restoration immediately.
-- **Pause AgentWake** ends both kinds of closed-lid request and stops timers. When a pause ends, monitoring resumes with the lid open. Turn automatic mode back on separately if you want it.
+- In **Pause AgentWake**, pick a duration or **Until I Resume**. Pausing ends both kinds of closed-lid request and stops timers. When a pause ends, monitoring resumes with the lid open. Turn automatic mode back on separately if you want it.
 
 The check confirms a system setting. It can’t predict physical sleep, power loss or the behavior of an external display. Before travelling, pause AgentWake and check that your Mac actually sleeps.
 

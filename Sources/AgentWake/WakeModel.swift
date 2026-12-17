@@ -6,14 +6,6 @@ import SwiftUI
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general = "General", agents = "Agents", lid = "Lid & Safety", support = "Support"
     var id: Self { self }
-    var symbol: String {
-        switch self {
-        case .general: "gearshape"
-        case .agents: "person.2"
-        case .lid: "laptopcomputer"
-        case .support: "questionmark.circle"
-        }
-    }
 }
 
 enum Destination: Equatable {

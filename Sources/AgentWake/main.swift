@@ -24,6 +24,12 @@ if CommandLine.arguments.contains("--smoke-test") {
     )
     app.start(presentSetup: false)
     precondition(app.hasUsableMenu, "AgentWake menu is missing its status or actions")
+    let settings = Preferences.window(for: app.model)
+    precondition(settings.toolbar == nil && !settings.styleMask.contains(.fullSizeContentView)
+                 && settings.standardWindowButton(.closeButton) != nil
+                 && settings.standardWindowButton(.miniaturizeButton) != nil,
+                 "Settings should keep standard window controls above its pane selector")
+    settings.close()
     app.stop()
     print("AgentWake launch smoke passed")
 } else {

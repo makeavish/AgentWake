@@ -67,7 +67,7 @@ struct Activity: View {
                         }
                     }
                 } else if state.sessions.isEmpty {
-                    DetailLine(icon: "moon", title: "No open turns",
+                    DetailLine(icon: "moon", title: "No active tasks",
                                text: "There’s no agent work to show. Start a new turn in a connected agent.")
                         .padding(.vertical, 14)
                 } else {

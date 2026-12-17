@@ -29,7 +29,7 @@ struct MenuBarModelTests {
     @Test func idleMenuHasTheStandingControlsAndNoEmptyHistory() {
         let menu = model()
         #expect(menu.status.signal == .idle)
-        #expect(menu.controls.map(\.action) == [.stepAway, .timers, .pause, .pauseFor])
+        #expect(menu.controls.map(\.action) == [.stepAway, .timers, .pause])
         #expect(menu.footer.map(\.action) == [.settings, .quit])
         #expect(!menu.status.accessibilityLabel.isEmpty)
     }
@@ -70,6 +70,44 @@ struct MenuBarModelTests {
             #expect(changed.status.signal == .warning)
             #expect(!changed.status.accessibilityLabel.contains("Lid sleep is off"))
         }
+    }
+
+    @Test func menuSummarizesOneTaskWithoutHidingWarningsOrDeadlines() {
+        var menu = verified()
+        let task = SessionSummaryRow(agent: .codexCLI, activity: .working, isHolding: true, since: now,
+                                     localID: menu.hold.heldSessionIDs[0])
+        menu.activity.rows = [task]
+        #expect(menu.menuHeader.status == menu.status)
+        #expect(menu.menuHeader.rows.count == 1)
+        menu.lid.deskDeadline = nil
+        menu.lid.automatic = true
+        #expect(menu.menuHeader.status.title == "Awake for Codex")
+        #expect(menu.menuHeader.status.detail.contains("Lid sleep is off"))
+        #expect(menu.menuHeader.rows.isEmpty)
+        #expect(menu.sessions.count == 1)
+        menu.activity.rows.append(task)
+        #expect(menu.menuHeader.rows.count == 2)
+        menu.activity.rows.removeLast()
+        menu.lid.settlingUntil = now.addingTimeInterval(60)
+        #expect(menu.menuHeader.status.detail.contains("Releasing"))
+        menu.lid.settlingUntil = nil
+        menu.now.addTimeInterval(31)
+        #expect(menu.menuHeader.status.signal == .warning)
+        #expect(menu.menuHeader.rows.count == 1)
+        #expect(!menu.menuHeader.status.detail.contains("Lid sleep is off"))
+    }
+
+    @Test func aSingleOpenLidTaskKeepsLidInstructionsAndInputRequestsVisible() {
+        var menu = model(working: true)
+        let task = SessionSummaryRow(agent: .claudeCode, activity: .working, isHolding: true, since: now,
+                                     localID: menu.hold.heldSessionIDs[0])
+        menu.activity.rows = [task]
+        #expect(menu.menuHeader.status.title == "Awake for Claude Code")
+        #expect(menu.menuHeader.status.detail == "Keep the lid open")
+        #expect(menu.pauseNote == nil)
+        menu.activity.rows[0].activity = .waitingForUser
+        #expect(menu.menuHeader.rows.first?.detail == "Needs input")
+        #expect(menu.menuHeader.status == menu.status)
     }
 
     @Test func standingAutomaticModeIsVisibleEvenWithNoWork() {
@@ -153,7 +191,7 @@ struct MenuBarModelTests {
         let work = SessionSummaryRow(agent: .codexCLI, activity: .working, isHolding: true, since: now,
                                      localID: menu.hold.heldSessionIDs[0])
         menu.activity.rows = [waiting, work]
-        #expect(menu.sessions.map(\.detail) == ["Needs input · 15 min left", "Turn open"])
+        #expect(menu.sessions.map(\.detail) == ["Needs input · 15 min left", "Working"])
         #expect(menu.deskCandidates == Set(menu.hold.heldSessionIDs))
         menu.now.addTimeInterval(901)
         #expect(menu.sessions.first?.detail.contains("grace ended") == true)
@@ -178,7 +216,8 @@ struct MenuBarModelTests {
         #expect(menu.stepAwaySessions.compactMap(\.row.localID) == [current, later])
         menu.lid.automatic = true
         #expect(menu.stepAwaySessions.count == 3)
-        #expect(menu.controls.contains { $0.action == .pause && $0.title.contains("Turn Off Automatic Mode") })
+        #expect(menu.controls.filter { $0.action == .pause }.map(\.title) == ["Pause AgentWake"])
+        #expect(menu.pauseNote?.contains("Automatic mode stays off") == true)
     }
 
     @Test func codexHistoryCannotMaskMissingWorkHooksAfterRelaunchOrReinstall() {

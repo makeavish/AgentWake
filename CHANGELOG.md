@@ -11,6 +11,9 @@
   time, and the menu points to `/hooks` if only completions arrive.
 - See active work, time left for a reply and recent endings in a redesigned
   menu and Activity window. Local input alerts are optional and off by default.
+- See a single working agent in the menu heading. All pause durations
+  are under Pause AgentWake. Settings keeps the standard Mac title bar
+  and fits the selected pane.
 - Use Step Away for a plugged-in desk session with a fixed end time. The
   helper checks external power independently. The cyan moon appears only
   after a fresh, successful check of the system setting.
