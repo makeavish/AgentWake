@@ -41,7 +41,13 @@ enum LaunchAtLoginController {
 
     static func setEnabled(_ isEnabled: Bool) throws {
         if isEnabled {
-            try SMAppService.mainApp.register()
+            do {
+                try SMAppService.mainApp.register()
+            } catch where displayState == .needsApproval {
+                // macOS can reject re-registration of a disabled item. The
+                // login row directs the user to approval in System Settings.
+                return
+            }
         } else {
             try SMAppService.mainApp.unregister()
         }

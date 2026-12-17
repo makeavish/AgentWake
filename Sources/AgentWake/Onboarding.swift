@@ -25,7 +25,8 @@ struct Onboarding: View {
         }
         .ignoresSafeArea()
         .onAppear { heading = true }
-        .onChange(of: model.screen) { _ in
+        .onChange(of: model.screen) { screen in
+            if screen == .welcome { sawAgentPicker = false }
             heading = false
             DispatchQueue.main.async { heading = true }
         }
@@ -91,7 +92,6 @@ struct Onboarding: View {
             }
             Surface { LoginItemRow(model: model, onboarding: true) }
                 .onAppear { sawAgentPicker = true }
-            Spacer(minLength: 0)
             HStack(spacing: 10) {
                 Button { model.sample() } label: { Label("Try for 1 Minute", systemImage: "timer") }
                     .buttonStyle(QuietButton()).disabled(model.snapshot.paused)
@@ -100,6 +100,7 @@ struct Onboarding: View {
                 Button("Review Changes…") { model.review() }
                     .buttonStyle(SteelKey()).keyboardShortcut(.defaultAction).disabled(model.selected.isEmpty)
             }
+            .frame(maxHeight: .infinity, alignment: .bottom)
         }.padding(.horizontal, 26).padding(.top, 48).padding(.bottom, 22)
     }
 

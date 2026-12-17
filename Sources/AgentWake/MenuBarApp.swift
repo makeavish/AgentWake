@@ -354,7 +354,6 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
 
     private func setupSize(_ screen: SetupScreen) -> NSSize {
         switch screen {
-        case .choose: .init(width: 552, height: 456)
         case .review: .init(width: 568, height: 568)
         case .verify: .init(width: 552, height: 475)
         default: .init(width: 552, height: 470)
