@@ -3,6 +3,44 @@ import Foundation
 import Testing
 @testable import AgentWakeCore
 
+struct PmsetReaderTests {
+    private let missing = "System-wide power settings:\nCurrently in use:\n sleep 1\n"
+
+    @Test func theSystemBooleanDoesNotDependOnPmsetOutput() throws {
+        for disabled in [true, false] {
+            let value = try PmsetReader.currentDisablesleep(systemValue: disabled) {
+                Issue.record("An explicit system value needs no pmset subprocess")
+                return missing
+            }
+            #expect(value == (disabled ? 1 : 0))
+        }
+    }
+
+    @Test func aSuccessfulCommandWithoutAnExplicitValueIsNotZero() {
+        for output in [missing, "", "SleepDisabled", "SleepDisabled\n0", "SleepDisabled 2",
+                       "SleepDisabled 0.1", "SleepDisabled 0\nSleepDisabled 1", "ignored SleepDisabled 0"] {
+            #expect(throws: ClosedLidModeError.self) {
+                try PmsetReader.currentDisablesleep(systemValue: nil) { output }
+            }
+        }
+    }
+
+    @Test func aTransientCommandFailureUsesTheValueFromTheRetry() throws {
+        var attempts = 0
+        let value = try PmsetReader.currentDisablesleep(systemValue: nil) {
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileReadUnknown) }
+            return "System-wide power settings:\n SleepDisabled\t\t1\nCurrently in use:\n sleep 1\n"
+        }
+        #expect(attempts == 2)
+        #expect(value == 1)
+        #expect(try PmsetReader.currentDisablesleep(systemValue: nil) { " disablesleep  0\n" } == 0)
+        #expect(throws: CocoaError.self) {
+            try PmsetReader.currentDisablesleep(systemValue: nil) { throw CocoaError(.fileReadUnknown) }
+        }
+    }
+}
+
 /// The root helper's decisions, driven through a fake power backend.
 struct LidHelperCoreTests {
     private let user: UInt32 = 501
@@ -46,6 +84,67 @@ struct LidHelperCoreTests {
         clock.advance(2)
         #expect(core.tick() == .leaseExpired)
         #expect(power.value == 0)
+    }
+
+    @Test func expiryWritesTheRestoreEvenIfAReadWouldAlreadyReportZero() {
+        let (core, power, clock, ledger) = makeCore()
+        #expect(core.handle(hold(), peerUID: user).ok)
+        // The old helper believed a transient zero and discarded its only
+        // record without ever asking macOS to restore lid sleep.
+        power.readOverride = 0
+        var writes: [Int] = []
+        power.onSet = { writes.append($0) }
+        clock.advance(91)
+        #expect(core.tick() == .leaseExpired)
+        #expect(writes == [0])
+        #expect(power.value == 0)
+        #expect(ledger.stored == nil)
+    }
+
+    @Test func expiryKeepsTheRecordUntilItCanReadBackTheRestore() {
+        let (core, power, clock, ledger) = makeCore()
+        #expect(core.handle(hold(), peerUID: user).ok)
+        clock.advance(91)
+        power.failReadsAfterNextSet = 1
+        #expect(core.tick() == nil)
+        #expect(ledger.stored != nil)
+        #expect(core.handle(LidHelperRequest(command: .status), peerUID: user).lastReleaseReason == nil)
+
+        // A matching read alone still cannot clear the record on retry.
+        power.failSets = true
+        #expect(core.tick() == nil)
+        #expect(ledger.stored != nil)
+        power.failSets = false
+        #expect(core.tick() == .leaseExpired)
+        #expect(ledger.stored == nil)
+    }
+
+    @Test func aMismatchedReadbackDoesNotClaimSuccess() {
+        let (core, power, _, ledger) = makeCore()
+        #expect(core.handle(hold(), peerUID: user).ok)
+        power.readOverride = 1
+        let response = core.handle(LidHelperRequest(command: .release), peerUID: user)
+        #expect(!response.ok && response.holding)
+        #expect(response.refusal == .powerCommandFailed)
+        #expect(response.lastReleaseReason == nil)
+        #expect(ledger.stored?.priorDisablesleep == 0)
+        power.readOverride = nil
+        #expect(core.handle(LidHelperRequest(command: .release), peerUID: user).ok)
+        #expect(ledger.stored == nil)
+    }
+
+    @Test func aDelayedSystemUpdateRetriesOnlyTheRead() {
+        let (core, power, _, ledger) = makeCore()
+        #expect(core.handle(hold(), peerUID: user).ok)
+        var writes: [Int] = []
+        power.onSet = { writes.append($0) }
+        power.pendingReads = [1, 1, 0]
+        let response = core.handle(LidHelperRequest(command: .release), peerUID: user)
+        #expect(response.ok && !response.holding)
+        #expect(response.sleepDisabled == 0)
+        #expect(ledger.stored == nil)
+        #expect(writes == [0])
+        #expect(power.pendingReads.isEmpty)
     }
 
     @Test func aHelperRestartPicksUpAnOldRecordAndRestores() {
@@ -100,6 +199,7 @@ struct LidHelperCoreTests {
     @Test func someoneElsesSettingIsLeftAlone() {
         let (core, power, _, ledger) = makeCore()
         power.value = 1
+        power.onSet = { _ in Issue.record("No ledger means no write, even on release") }
         let response = core.handle(hold(), peerUID: user)
         #expect(!response.ok)
         #expect(response.refusal == .heldByOther)
@@ -429,6 +529,61 @@ struct LidModeTests {
         #expect(controller.status() == .off)
     }
 
+    @Test func turningOnCannotHideAFailedRestore() throws {
+        let (controller, helper, _, _) = try makeController()
+        helper.failRelease = true
+        #expect(throws: ClosedLidModeError.releaseFailed("pmset failed")) {
+            try controller.arm()
+        }
+        #expect(!controller.isArmed)
+    }
+
+    @Test func anArmedSwitchDoesNotClaimNormalSleepWhenTheSettingCannotBeRead() throws {
+        let (controller, helper, clock, paths) = try makeController()
+        try controller.arm()
+        let relaunched = ClosedLidModeController(
+            paths: paths, helper: helper,
+            readDisablesleep: { throw ClosedLidModeError.pmsetFailed("No reading") },
+            now: { clock.now }
+        )
+        relaunched.reconcile(shouldHold: false)
+        #expect(relaunched.status() == .unknown(reason: "No reading"))
+        helper.refuseHoldWith = .powerCommandFailed
+        relaunched.reconcile(shouldHold: true)
+        #expect(relaunched.status() == .unknown(reason: "refused"))
+        helper.refuseHoldWith = nil
+        relaunched.reconcile(shouldHold: true)
+        #expect(relaunched.status() == .active)
+    }
+
+    @Test func anArmedSwitchDoesNotResumeWorkWithAnOutdatedHelper() throws {
+        let (controller, helper, _, paths) = try makeController()
+        try controller.arm()
+        var installed = LidHelperInstallState.outdated
+        let relaunched = ClosedLidModeController(
+            paths: paths, helper: helper, helperInstallState: { installed },
+            readDisablesleep: { helper.systemValue }
+        )
+        relaunched.reconcile(shouldHold: false)
+        #expect(relaunched.status() == .needsHelper, "Offer an upgrade before work starts")
+        relaunched.reconcile(shouldHold: true)
+        #expect(relaunched.status() == .needsHelper)
+        #expect(helper.lastHold == nil)
+        installed = .ready
+        relaunched.reconcile(shouldHold: true)
+        #expect(relaunched.status() == .active)
+    }
+
+    @Test func anUnreadableReleaseStatusIsNotReportedAsNormalSleep() throws {
+        let (_, _, _, paths) = try makeController()
+        let controller = ClosedLidModeController(paths: paths, helper: FixedStatusClient())
+        try controller.arm()
+        guard case .unknown = controller.status() else {
+            Issue.record("A successful no-op release is not proof of normal sleep")
+            return
+        }
+    }
+
     @Test func theSwitchSurvivesARestartButTheHoldDoesNot() throws {
         let helper = FakeHelper()
         let (controller, _, clock, paths) = try makeController(helper: helper)
@@ -544,6 +699,19 @@ struct LidModeTests {
         #expect(controller.status() == .off)
     }
 
+    @Test func legacyRestoreAllowsTimeForTheSettingToPropagate() throws {
+        let (_, helper, _, paths) = try makeController()
+        try writeLegacyRecord(at: paths)
+        var readings = [1, 1, 0]
+        let controller = ClosedLidModeController(
+            paths: paths, helper: helper, readDisablesleep: { readings.removeFirst() }
+        )
+        let manager = RecordingHelperManager()
+        #expect(try AgentWakeServices.restoreLidSleepLeftByOlderVersion(controller: controller, helperManager: manager))
+        #expect(manager.restoredValues == [0])
+        #expect(controller.status() == .off)
+    }
+
     @Test func anotherToolsSettingIsNotMistakenForAnOlderVersions() throws {
         let helper = FakeHelper()
         let (_, _, clock, paths) = try makeController(helper: helper)
@@ -599,6 +767,10 @@ struct LidModeTests {
         helper.refuseHoldWith = .heldByOther
         controller.reconcile(shouldHold: true)
         #expect(controller.status() == .heldByOther)
+        #expect(helper.systemValue == 1)
+        let message = try controller.disarm()
+        #expect(message.contains("cannot confirm"))
+        #expect(!message.contains("another tool"))
         #expect(helper.systemValue == 1)
     }
 
@@ -765,6 +937,8 @@ final class Box<T>: @unchecked Sendable {
 
 final class FakePower: LidHelperPowerBackend {
     var value = 0
+    var readOverride: Int?
+    var pendingReads: [Int] = []
     var percent: Int? = 100
     var onBattery: Bool? = false
     var failSets = false
@@ -777,7 +951,8 @@ final class FakePower: LidHelperPowerBackend {
             failingReads -= 1
             throw CocoaError(.fileReadUnknown)
         }
-        return value
+        if !pendingReads.isEmpty { return pendingReads.removeFirst() }
+        return readOverride ?? value
     }
 
     func setDisablesleep(_ newValue: Int) throws {

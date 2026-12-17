@@ -169,7 +169,9 @@ public enum MenuBarModel {
                 items.append(
                     MenuBarItem(
                         title: "Turn Off Lid-Closed Awake",
-                        detail: "Restores normal lid sleep now.",
+                        detail: closedLidStatus == .heldByOther
+                            ? "Turns off AgentWake’s switch and leaves the system setting unchanged."
+                            : "Restores normal lid sleep now.",
                         isEnabled: !closedLidActionInFlight,
                         kind: .closedLidDisable
                     )
@@ -293,7 +295,7 @@ public enum MenuBarModel {
         case .active:
             "Lid-Closed Awake: On, lid can be closed"
         case .heldByOther:
-            "Lid sleep is disabled by another tool"
+            "Lid sleep is disabled"
         case .needsHelper:
             "Lid-Closed Awake: Needs its helper"
         case .cutoff:
@@ -312,9 +314,9 @@ public enum MenuBarModel {
         case .active:
             "An agent is working. Lid sleep returns about two minutes after it finishes."
         case .heldByOther:
-            "AgentWake left it alone. Turn that tool off before using Lid-Closed Awake."
+            "AgentWake cannot confirm who changed this setting, so it left it alone."
         case .needsHelper:
-            "The helper is missing or from an older version, so closing the lid still sleeps the Mac."
+            "Install the current helper before relying on Lid-Closed Awake."
         case .cutoff(let reason):
             "Because \(reason.explanation). Turn it on again when you are ready."
         case .unknown(let reason):

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.1 - 2026-12-17
 
 A rewrite of how AgentWake detects work and how Lid-Closed Awake stays safe.
 See [docs/architecture.md](docs/architecture.md).
@@ -38,6 +38,12 @@ Hooks and config files:
 
 Lid-Closed Awake:
 
+- The helper always writes the saved sleep setting back and verifies it before
+  deleting the recovery record. A missing reading no longer counts as zero.
+  This fixes a lease expiry that could leave sleep disabled across a reboot.
+- If sleep is disabled without a recovery record, AgentWake leaves the setting
+  alone and reports that it cannot confirm who changed it.
+- An already enabled switch checks for a helper update before the next hold.
 - It is now a standing switch: lid sleep is disabled while an agent works,
   restored two minutes after, and disabled again for the next turn. You can
   turn it on before starting work.
@@ -59,6 +65,11 @@ Other:
 - A pause from the command line can be resumed from the menu, and
   `release now` also ends a manual hold.
 - Only one copy of the app runs per user.
+
+If you use a local 0.4.0 build, turn off Lid-Closed Awake before upgrading so
+the old helper can finish its hold. Turn it back on to install the new helper.
+If the old build lost its recovery record, see
+[Restoring lid sleep](README.md#restoring-lid-sleep).
 
 Upgrading from 0.3: Codex will ask you to approve the hooks again. The old
 helper is removed the first time the new version starts or you turn on

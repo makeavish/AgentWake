@@ -248,10 +248,14 @@ public protocol AgentWakePrivilegedHelperManaging: Sendable {
 public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperManaging, @unchecked Sendable {
     private let client: LidHelperClient
     private let bundleURL: URL
+    private let bundledBuild: String?
 
     public init(client: LidHelperClient = UnixLidHelperClient(), bundleURL: URL = Bundle.main.bundleURL) {
         self.client = client
         self.bundleURL = bundleURL
+        // Compare against the build this app launched with. An installation
+        // still verifies the bundle and hashes the file again before copying.
+        self.bundledBuild = Self.sha256(of: bundleURL.appendingPathComponent(AgentWakeHelperConstants.bundledHelperRelativePath))
     }
 
     public func installState() -> LidHelperInstallState {
@@ -259,7 +263,7 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
             let response = try client.send(LidHelperRequest(command: .status))
             // Same protocol is not enough: a fixed helper must replace the old one.
             if let running = response.helperBuild,
-               let bundled = Self.sha256(of: bundledHelperURL),
+               let bundled = bundledBuild,
                running != bundled {
                 return .outdated
             }

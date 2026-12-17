@@ -1,27 +1,68 @@
 import Foundation
+import IOKit
 
 /// Reads the system's lid-sleep setting. Needs no privileges.
 public enum PmsetReader {
     public static func currentDisablesleep() throws -> Int {
-        // `-g live` reports the effective value. `-g custom` omits the key when
-        // it is at its default, so a missing key there means 0.
-        for arguments in [["-g", "live"], ["-g", "custom"]] {
-            if let output = try? run(arguments), let value = parseDisablesleepValue(from: output) {
-                return value
-            }
+        try currentDisablesleep(systemValue: systemSleepDisabled(), readLive: { try run(["-g", "live"]) })
+    }
+
+    // powerd can publish an explicit false here even before the first write,
+    // when pmset omits the row. Never infer false from a missing property.
+    private static func systemSleepDisabled() -> Bool? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard service != IO_OBJECT_NULL else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let value = IORegistryEntryCreateCFProperty(
+            service, "SleepDisabled" as CFString, kCFAllocatorDefault, 0
+        )?.takeRetainedValue(), CFGetTypeID(value) == CFBooleanGetTypeID() else {
+            return nil
         }
-        _ = try run(["-g", "live"])
-        return 0
+        return value as? Bool
+    }
+
+    static func currentDisablesleep(systemValue: Bool?, readLive: () throws -> String) throws -> Int {
+        if let systemValue {
+            return systemValue ? 1 : 0
+        }
+
+        // Only an explicit value counts. The per-power-source profiles in
+        // pmset -g custom omit this system-wide setting even while it is on.
+        let output: String
+        do {
+            output = try readLive()
+        } catch {
+            output = try readLive()
+        }
+        guard let value = parseDisablesleepValue(from: output) else {
+            throw ClosedLidModeError.pmsetFailed("macOS did not report the SleepDisabled setting.")
+        }
+        return value
+    }
+
+    /// pmset saves the preference before powerd updates IOPMrootDomain.
+    /// Allow half a second for propagation without repeating the write.
+    static func verifyWrite(_ matches: () throws -> Bool) rethrows -> Bool {
+        for delay in [0, 0.025, 0.075, 0.15, 0.25] {
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            if try matches() { return true }
+        }
+        return false
     }
 
     public static func parseDisablesleepValue(from output: String) -> Int? {
-        let pattern = #"\b(?:disablesleep|SleepDisabled)\s+([01])\b"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-              let match = regex.firstMatch(in: output, range: NSRange(output.startIndex..., in: output)),
-              let range = Range(match.range(at: 1), in: output) else {
-            return nil
+        var result: Int?
+        for line in output.split(whereSeparator: \.isNewline) {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard let key = fields.first?.lowercased(), key == "sleepdisabled" || key == "disablesleep" else {
+                continue
+            }
+            guard result == nil, fields.count == 2, fields[1] == "0" || fields[1] == "1" else {
+                return nil
+            }
+            result = Int(fields[1])
         }
-        return Int(output[range])
+        return result
     }
 
     private static func run(_ arguments: [String]) throws -> String {
@@ -88,7 +129,7 @@ public enum ClosedLidStatus: Equatable, Sendable {
     case armedIdle
     /// On, and lid sleep is disabled right now because an agent is working.
     case active
-    /// Lid sleep is disabled by something other than AgentWake.
+    /// Lid sleep is disabled, but AgentWake cannot confirm ownership.
     case heldByOther
     /// On, but the helper is missing or out of date, so it cannot take effect.
     case needsHelper
@@ -139,6 +180,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
 
     private let paths: AgentWakePaths
     private let helper: LidHelperClient
+    private let helperInstallState: () -> LidHelperInstallState
     private let readDisablesleep: () throws -> Int
     private let safetyProvider: () -> SafetySettings
     private let now: () -> Date
@@ -146,7 +188,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
 
     private var persisted: PersistedState
     private var helperHolding = false
-    private var helperProblem: AgentWakeHelperError?
+    private var needsHelper = false
     private var heldByOther = false
     private var lastHoldWantedAt: Date?
     private var lastOtherCheckAt: Date?
@@ -157,12 +199,14 @@ public final class ClosedLidModeController: @unchecked Sendable {
     public init(
         paths: AgentWakePaths = .defaultPaths(),
         helper: LidHelperClient = UnixLidHelperClient(),
+        helperInstallState: @escaping () -> LidHelperInstallState = { .ready },
         readDisablesleep: @escaping () throws -> Int = PmsetReader.currentDisablesleep,
         safetyProvider: @escaping () -> SafetySettings = { SafetySettings() },
         now: @escaping () -> Date = Date.init
     ) {
         self.paths = paths
         self.helper = helper
+        self.helperInstallState = helperInstallState
         self.readDisablesleep = readDisablesleep
         self.safetyProvider = safetyProvider
         self.now = now
@@ -193,11 +237,14 @@ public final class ClosedLidModeController: @unchecked Sendable {
     public func status() -> ClosedLidStatus {
         lock.withLock {
             if persisted.armed {
-                if helperProblem != nil {
+                if needsHelper {
                     return .needsHelper
                 }
                 if heldByOther {
                     return .heldByOther
+                }
+                if let lastError {
+                    return .unknown(reason: lastError)
                 }
                 return helperHolding ? .active : .armedIdle
             }
@@ -231,7 +278,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
                 ? "Lid-Closed Awake is on and an agent is working. The Mac stays awake with the lid closed."
                 : "Lid-Closed Awake is turning off. Restoring lid sleep."
         case .heldByOther:
-            return "Lid sleep is disabled by another tool. AgentWake left it alone."
+            return "Lid sleep is disabled. AgentWake cannot confirm who changed it, so it left the setting alone."
         case .needsHelper:
             return "Lid-Closed Awake is on but its helper is not installed or needs an update."
         case .cutoff(let reason):
@@ -246,7 +293,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
     }
 
     /// The value lid sleep must be put back to because AgentWake 0.3 left it
-    /// disabled, or nil when nothing is owed. Reads `pmset`.
+    /// disabled, or nil when nothing is owed. Reads the system setting.
     public func lidSleepLeftDisabledByOlderVersion() -> Int? {
         guard let value = lock.withLock({ legacyRestoreValue }) else {
             return nil
@@ -268,14 +315,11 @@ public final class ClosedLidModeController: @unchecked Sendable {
     /// Turns the mode on. Throws `helperNeeded` if the helper must be installed first.
     @discardableResult
     public func arm() throws -> String {
+        let response: LidHelperResponse
         do {
             // An explicit release clears any latched time limit in the helper
             // and proves the helper is reachable before we claim to be on.
-            let response = try helper.send(LidHelperRequest(command: .release))
-            lock.withLock {
-                helperHolding = response.holding
-                helperProblem = nil
-            }
+            response = try helper.send(LidHelperRequest(command: .release))
         } catch AgentWakeHelperError.notInstalled {
             throw ClosedLidModeError.helperNeeded(.notInstalled)
         } catch AgentWakeHelperError.outdated {
@@ -284,9 +328,9 @@ public final class ClosedLidModeController: @unchecked Sendable {
             throw ClosedLidModeError.helperNeeded(.unreachable(error.localizedDescription))
         }
 
+        try recordRelease(response)
         lock.withLock {
             persisted = PersistedState(armed: true)
-            lastError = nil
             lastHoldWantedAt = nil
         }
         save()
@@ -359,12 +403,18 @@ public final class ClosedLidModeController: @unchecked Sendable {
             maxSeconds: Double(safety.maxLidClosedHours) * 3600
         )
 
+        // An armed switch survives an app upgrade without going through
+        // Turn On. Do not start a new lease with the previous helper.
+        if !isAgentWakeOwnedEnabled(), helperInstallState() != .ready {
+            lock.withLock { needsHelper = true }
+            return
+        }
         do {
             let response = try helper.send(request)
             if response.ok {
                 lock.withLock {
                     helperHolding = response.holding
-                    helperProblem = nil
+                    needsHelper = false
                     heldByOther = false
                     lastError = nil
                 }
@@ -373,7 +423,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
 
             lock.withLock {
                 helperHolding = response.holding
-                helperProblem = nil
+                needsHelper = false
                 heldByOther = response.refusal == .heldByOther
                 lastError = response.refusal == .heldByOther ? nil : response.message
             }
@@ -385,9 +435,9 @@ public final class ClosedLidModeController: @unchecked Sendable {
             default:
                 break
             }
-        } catch let error as AgentWakeHelperError {
+        } catch is AgentWakeHelperError {
             lock.withLock {
-                helperProblem = error
+                needsHelper = true
                 // The helper lets the lease lapse by itself when it stops hearing from us.
                 helperHolding = false
             }
@@ -399,14 +449,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
     private func releaseNow() throws {
         do {
             let response = try helper.send(LidHelperRequest(command: .release))
-            lock.withLock {
-                helperHolding = response.holding
-                helperProblem = nil
-                lastError = response.ok ? nil : response.message
-            }
-            if !response.ok || response.holding {
-                throw ClosedLidModeError.releaseFailed(response.message)
-            }
+            try recordRelease(response)
         } catch AgentWakeHelperError.notInstalled {
             // No helper, so nothing of ours can be applied.
             lock.withLock {
@@ -420,8 +463,23 @@ public final class ClosedLidModeController: @unchecked Sendable {
         }
     }
 
-    /// Notices lid sleep disabled by something else. This spawns `pmset`, so it
-    /// runs at most once a minute.
+    private func recordRelease(_ response: LidHelperResponse) throws {
+        lock.withLock {
+            helperHolding = response.holding
+            needsHelper = false
+            heldByOther = !response.holding && response.sleepDisabled == 1
+            if !response.ok || response.holding {
+                lastError = response.message
+            } else {
+                lastError = response.sleepDisabled == nil ? "macOS did not report the SleepDisabled setting." : nil
+            }
+        }
+        guard response.ok, !response.holding else {
+            throw ClosedLidModeError.releaseFailed(response.message)
+        }
+    }
+
+    /// Check for a setting we cannot attribute at most once a minute.
     private func refreshHeldByOther() {
         let timestamp = now()
         let due = lock.withLock { () -> Bool in
@@ -434,9 +492,21 @@ public final class ClosedLidModeController: @unchecked Sendable {
         guard due else {
             return
         }
-        let value = try? readDisablesleep()
-        lock.withLock {
-            heldByOther = value == 1 && !helperHolding
+        if isArmed {
+            let missingOrOutdated = helperInstallState() != .ready
+            lock.withLock { needsHelper = missingOrOutdated }
+        }
+        do {
+            let value = try readDisablesleep()
+            lock.withLock {
+                heldByOther = value == 1 && !helperHolding
+                lastError = nil
+            }
+        } catch {
+            lock.withLock {
+                heldByOther = false
+                lastError = error.localizedDescription
+            }
         }
     }
 

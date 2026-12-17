@@ -62,9 +62,10 @@ struct MenuBarModelTests {
         #expect(item(.closedLidEnable, in: snapshot)?.isEnabled == true)
     }
 
-    @Test func anotherToolsSettingIsLeftAloneAndCannotBeTakenOver() {
+    @Test func anUnownedSettingIsLeftAloneWithoutBlamingAnotherTool() {
         let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .heldByOther)
-        #expect(titles(snapshot).contains("Lid sleep is disabled by another tool"))
+        let status = snapshot.items.first { $0.title == "Lid sleep is disabled" }
+        #expect(status?.detail?.contains("cannot confirm") == true)
         #expect(item(.closedLidEnable, in: snapshot)?.isEnabled == false)
         #expect(snapshot.statusItemIcon.baseSystemImageName == "moon")
     }
@@ -72,6 +73,7 @@ struct MenuBarModelTests {
     @Test func theSwitchCanBeTurnedOffWhileAnotherToolHoldsLidSleep() {
         let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .heldByOther, closedLidArmed: true)
         #expect(item(.closedLidDisable, in: snapshot)?.isEnabled == true)
+        #expect(item(.closedLidDisable, in: snapshot)?.detail?.contains("unchanged") == true)
         #expect(item(.closedLidEnable, in: snapshot) == nil)
     }
 

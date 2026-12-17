@@ -63,7 +63,7 @@ public enum LidHelperReleaseReason: String, Codable, Equatable, Sendable {
 public enum LidHelperRefusal: String, Codable, Equatable, Sendable {
     case wrongProtocol
     case notAllowed
-    /// Lid sleep was already disabled by something else. The helper leaves it alone.
+    /// Lid sleep was already disabled without an AgentWake record. Leave it alone.
     case heldByOther
     case batteryFloor
     case timeLimit
@@ -287,12 +287,12 @@ public final class LidHelperCore {
                 try ledgerStore.save(ledger)
                 // Sleep, wake or another tool can reset the setting while we hold it.
                 if (try backend.currentDisablesleep()) != 1 {
-                    try backend.setDisablesleep(1)
+                    try setAndVerifyDisablesleep(1)
                 }
             } catch {
                 return refuse(.powerCommandFailed, describe(error))
             }
-            return status(message: "Lid sleep stays disabled")
+            return status(message: "Lid sleep stays disabled", verifiedValue: 1)
         }
 
         let current: Int
@@ -302,7 +302,7 @@ public final class LidHelperCore {
             return refuse(.powerCommandFailed, describe(error))
         }
         guard current == 0 else {
-            return refuse(.heldByOther, "Lid sleep is already disabled by something else, so AgentWake left it alone.")
+            return refuse(.heldByOther, "Lid sleep is already disabled. AgentWake has no record of changing it.")
         }
 
         let maxSeconds = clamp(request.maxSeconds ?? Self.defaultMaxSeconds, to: Self.maxSecondsRange)
@@ -325,10 +325,7 @@ public final class LidHelperCore {
         }
 
         do {
-            try backend.setDisablesleep(1)
-            guard (try backend.currentDisablesleep()) == 1 else {
-                throw LidHelperFailure("The system did not accept the setting.")
-            }
+            try setAndVerifyDisablesleep(1)
         } catch {
             // The setting may or may not have been applied. Releasing restores
             // it and clears the record only once the restore is confirmed.
@@ -337,7 +334,7 @@ public final class LidHelperCore {
             return refuse(.powerCommandFailed, "\(describe(error)) \(detail)")
         }
 
-        return status(message: "Lid sleep disabled")
+        return status(message: "Lid sleep disabled", verifiedValue: 1)
     }
 
     private func release(reason: LidHelperReleaseReason) -> LidHelperResponse {
@@ -346,12 +343,9 @@ public final class LidHelperCore {
         }
 
         do {
-            if (try backend.currentDisablesleep()) != ledger.priorDisablesleep {
-                try backend.setDisablesleep(ledger.priorDisablesleep)
-                guard (try backend.currentDisablesleep()) == ledger.priorDisablesleep else {
-                    throw LidHelperFailure("The system did not accept the restored setting.")
-                }
-            }
+            // The ledger owns this change. A stale read must never let us skip
+            // the restore, including on a retry after an unconfirmed write.
+            try setAndVerifyDisablesleep(ledger.priorDisablesleep)
             // Only forget the record once the restore is confirmed.
             try ledgerStore.clear()
         } catch {
@@ -360,15 +354,22 @@ public final class LidHelperCore {
 
         lastReleaseReason = reason
         lastReleaseAt = now()
-        return status(message: "Lid sleep restored")
+        return status(message: "Lid sleep restored", verifiedValue: ledger.priorDisablesleep)
     }
 
-    private func status(message: String) -> LidHelperResponse {
+    private func setAndVerifyDisablesleep(_ value: Int) throws {
+        try backend.setDisablesleep(value)
+        guard try PmsetReader.verifyWrite({ try backend.currentDisablesleep() == value }) else {
+            throw LidHelperFailure("macOS did not confirm SleepDisabled=\(value).")
+        }
+    }
+
+    private func status(message: String, verifiedValue: Int? = nil) -> LidHelperResponse {
         let ledger = ledgerStore.load()
         return LidHelperResponse(
             ok: true,
             message: message,
-            sleepDisabled: try? backend.currentDisablesleep(),
+            sleepDisabled: verifiedValue ?? (try? backend.currentDisablesleep()),
             holding: ledger != nil,
             expiresAt: ledger?.expiresAt,
             heldSince: ledger?.appliedAt,

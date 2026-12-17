@@ -6,7 +6,7 @@ BUNDLE_ID="com.makeavish.AgentWake"
 MIN_SYSTEM_VERSION="13.0"
 HOOK_ADAPTER_NAME="AgentWakeHookAdapter"
 HELPER_NAME="AgentWakeHelper"
-HELPER_LABEL="com.makeavish.AgentWake.Helper"
+HELPER_LABEL="com.makeavish.AgentWake.LidHelper"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTPUT_DIR="$ROOT_DIR/.build/release-artifacts"
@@ -180,7 +180,10 @@ fi
     /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP_NAME.app" "$ZIP_PATH"
 )
 
-/usr/bin/shasum -a 256 "$ZIP_PATH" >"$SHA_PATH"
+(
+    cd "$OUTPUT_DIR"
+    /usr/bin/shasum -a 256 "${ZIP_PATH##*/}" >"$SHA_PATH"
+)
 
 cat >"$MANIFEST_PATH" <<EOF
 artifactFormat=agentwake-release-artifact-v1

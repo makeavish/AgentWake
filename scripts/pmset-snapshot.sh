@@ -54,6 +54,12 @@ capture --required "pmset-live" pmset -g live
 
 if command -v ioreg >/dev/null 2>&1; then
     capture "ioreg-power" ioreg -r -c IOPMPowerSource -a
+    # Keep just this setting. The full root domain includes unrelated device data.
+    ioreg -r -c IOPMrootDomain -d 1 |
+        awk '$1 == "\"SleepDisabled\"" {print "SleepDisabled", $3}' >"$OUTPUT_DIR/ioreg-sleep-disabled.txt" || true
+    effective="$(<"$OUTPUT_DIR/ioreg-sleep-disabled.txt")"
+    live="$(awk 'tolower($1) ~ /^(sleepdisabled|disablesleep)$/ {print $1, $2}' "$OUTPUT_DIR/pmset-live.txt")"
+    printf 'IOPMrootDomain: %s\npmset live: %s\n' "${effective:-SleepDisabled absent}" "${live:-SleepDisabled absent}"
 fi
 
 echo "Power snapshot written to $OUTPUT_DIR"

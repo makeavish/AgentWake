@@ -72,8 +72,8 @@ The helper is the safety authority, and it does not trust the app to stay alive:
 - It disables lid sleep only while the app renews a 90-second lease. If the app
   quits, crashes or hangs, the helper restores lid sleep by itself.
 - It writes the previous setting to a root-owned file before changing anything,
-  and restores from that file at startup, so a restart or reboot cannot leave
-  the setting stuck.
+  and checks the file at startup. It writes the saved setting back and keeps
+  the file until macOS confirms the change.
 - It refuses to hold when the battery is at or below your floor while
   unplugged, and it stops after your time limit (12 hours by default).
 - If lid sleep was already disabled by another tool, it leaves that alone.
@@ -90,6 +90,19 @@ switch on does not cost you anything while no agent is working.
 
 A closed Mac cannot cool itself well in a bag. For long runs, leave it on a hard
 surface and plugged in.
+
+### Restoring lid sleep
+
+If the menu says **Lid sleep is disabled**, AgentWake cannot confirm who
+changed the setting. Another app may need it, or a local 0.4.0 build may
+have lost its recovery record. AgentWake leaves the setting alone in either
+case.
+
+To recover from 0.4.0, open the lid and turn off Lid-Closed Awake. Check that
+no other app needs to keep the lid awake. If `pmset -g live` still shows
+`SleepDisabled 1`, run `sudo pmset disablesleep 0` in Terminal and check that
+it now shows `SleepDisabled 0`. The menu can take a minute to refresh.
+Turn Lid-Closed Awake back on to install the updated helper.
 
 ### What the helper can and cannot do
 

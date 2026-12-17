@@ -79,6 +79,7 @@ public final class AgentWakeServices: @unchecked Sendable {
         let lidController = ClosedLidModeController(
             paths: paths,
             helper: helperClient,
+            helperInstallState: helperManager.installState,
             readDisablesleep: readDisablesleep,
             safetyProvider: { settingsStore.settings.safety }
         )
@@ -326,7 +327,7 @@ public final class AgentWakeServices: @unchecked Sendable {
             return false
         }
         try helperManager.restoreLidSleep(to: value)
-        guard controller.lidSleepLeftDisabledByOlderVersion() == nil else {
+        guard PmsetReader.verifyWrite({ controller.lidSleepLeftDisabledByOlderVersion() == nil }) else {
             throw ClosedLidModeError.releaseFailed("lid sleep is still disabled. Run: sudo pmset disablesleep \(value)")
         }
         return true

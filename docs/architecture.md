@@ -147,7 +147,8 @@ lifetime every 10 seconds while something is working. The helper:
   limit, or when the battery is at or below the floor while unplugged
 - checks the ledger at startup and every five seconds, so a restart or reboot
   cannot leave the setting applied
-- clears the ledger only after the restore is confirmed, and retries otherwise
+- always writes the recorded value on release, even if a prior read matched it,
+  and clears the ledger only after a successful write and matching readback
 - refuses to start if `disablesleep` is already 1, leaving another tool's
   setting alone
 - after a time-limit release, refuses further holds until an explicit `release`,
@@ -155,13 +156,22 @@ lifetime every 10 seconds while something is working. The helper:
 - reports the SHA-256 of its own executable, so the app can tell when the
   installed helper is not the build it ships and replace it
 
-If the app crashes with the lid shut, lid sleep returns within 90 seconds.
+The reader uses the `SleepDisabled` Boolean that macOS publishes on
+`IOPMrootDomain`. If that is unavailable it requires an explicit 0 or 1 from
+`pmset -g live`. The per-power-source profiles in `pmset -g custom` omit this
+system-wide setting even when it is enabled. An unknown value blocks a new
+hold and leaves a pending restore on disk for retry.
+
+If the app crashes with the lid shut, the lease expires within 90 seconds.
+The helper retries unconfirmed restores on subsequent checks.
 
 ### The app follows the work
 
 `ClosedLidModeController` keeps a persisted on/off switch. While on, it renews
 the lease when the engine says something is working, keeps renewing for two
 minutes after the work ends, then releases. A pause releases at once.
+Before starting a lease, the app checks the running helper against the bundled
+build even if the switch was already on when the app was upgraded.
 
 A wrong release with the lid shut cannot be undone until the lid is opened, so
 the settle period errs toward staying awake. A wrong hold is bounded by the
