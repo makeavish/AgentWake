@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.5.2 - 2026-12-17
 
 - See the start of your latest message under each active conversation in the menu and Activity. Enable **Show task previews** in General settings. Previews stay in memory and are off by default.
-- Hover over menu commands for help. Step Away explains the choices available in your current mode.
+- Remove Step Away from the menu, Activity and Settings. Start Desk Session appears for current agent work when plugged in with automatic mode off. Pause AgentWake and End Closed-Lid Mode stay in the menu.
+- Check Lid Sleep opens the latest reading in Lid & Safety when paused or when a check is needed. Failed restores have a direct retry.
+- Hover over menu commands for help.
 - Switch between Activity and Last Run with standard Mac buttons. Opening the window with the mouse leaves the buttons unselected.
 
 ## v0.5.1 - 2026-12-17

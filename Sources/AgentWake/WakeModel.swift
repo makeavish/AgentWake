@@ -9,7 +9,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 }
 
 enum Destination: Equatable {
-    case setup, setupFinished, settings(SettingsPane), stepAway, activity, lastRun, showMoon
+    case setup, setupFinished, settings(SettingsPane), deskSession, activity, lastRun, showMoon
 }
 
 enum SetupScreen: Equatable {

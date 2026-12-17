@@ -156,7 +156,7 @@ cp "$APP_ICON_SOURCE" "$APP_RESOURCES/$APP_ICON_NAME.icns"
 mkdir -p "$APP_RESOURCES/docs/assets"
 cp "$ROOT_DIR"/{LICENSE,README.md,CHANGELOG.md} "$APP_RESOURCES/"
 cp "$ROOT_DIR/docs"/{user-guide,architecture,development,testing,codex-native-hooks,power-validation}.md "$APP_RESOURCES/docs/"
-cp "$ROOT_DIR/docs/assets"/{icon,welcome-dark,welcome-light,step-away}.png "$APP_RESOURCES/docs/assets/"
+cp "$ROOT_DIR/docs/assets"/{icon,welcome-dark,welcome-light,desk-session}.png "$APP_RESOURCES/docs/assets/"
 
 cat >"$INFO_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

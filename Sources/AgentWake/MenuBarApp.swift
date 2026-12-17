@@ -16,7 +16,7 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
     private var previousStatus: WakeStatus?
     private var setup: MacWindow?
     private var preferences: MacWindow?
-    private var stepAway: MacWindow?
+    private var deskSession: MacWindow?
     private var activity: MacWindow?
     private var hint: NSPopover?
     private var lastCheck = Date.distantPast
@@ -29,7 +29,7 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         guard commands.filter({ $0.representedObject is MenuAction }).allSatisfy({
             $0.toolTip?.isEmpty == false && $0.accessibilityHelp() == $0.toolTip
         }) else { return false }
-        return [MenuAction.stepAway, .settings, .quit].allSatisfy { expected in
+        return [model.snapshot.paused ? MenuAction.resume : .pause, .settings, .quit].allSatisfy { expected in
             menu.items.contains { ($0.representedObject as? MenuAction) == expected && $0.isEnabled }
         }
     }
@@ -93,9 +93,10 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
     private func tick() {
         guard running else { return }
         model.refresh()
-        // While a travel check is visible, take new readings instead of
-        // quietly extending a timestamp. An active lease has its own heartbeat.
-        if stepAway?.isVisible == true && !model.busy && !model.snapshot.canEndMode &&
+        // Keep the reading fresh only while it is on screen. Active leases
+        // have their own heartbeat.
+        let showsLid = deskSession?.isVisible == true || (preferences?.isVisible == true && model.pane == .lid)
+        if showsLid && !model.busy && !model.snapshot.canEndMode &&
            Date().timeIntervalSince(lastCheck) >= 15 {
             lastCheck = Date()
             let services = services
@@ -105,7 +106,7 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
 
     func reopen() {
         model.refresh()
-        if let window = [setup, stepAway, preferences, activity].compactMap({ $0 }).first(where: { $0.isVisible || $0.isMiniaturized }) {
+        if let window = [setup, deskSession, preferences, activity].compactMap({ $0 }).first(where: { $0.isVisible || $0.isMiniaturized }) {
             window.present()
         } else if model.snapshot.setup != nil {
             model.resumeSetup()
@@ -285,7 +286,11 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         case .finishSample: model.finishSample()
         case .activity: present(.activity)
         case .lastRun: present(.lastRun)
-        case .stepAway: present(.stepAway)
+        case .deskSession: present(.deskSession)
+        case .checkLid:
+            present(.settings(.lid))
+            lastCheck = Date()
+            model.recheck()
         case .endMode: model.endMode()
         case .stopTimer: model.stopTimer()
         case .resume: model.resume()
@@ -322,14 +327,14 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
                 preferences = window
             }
             preferences?.present()
-        case .stepAway:
-            if stepAway == nil {
-                let window = MacWindow(title: "Step Away", size: .init(width: 430, height: 472)) { StepAway(model: model) }
-                window.onClose = { [weak self] in self?.stepAway = nil }
-                stepAway = window
+        case .deskSession:
+            if deskSession == nil {
+                let window = MacWindow(title: "Desk Session", size: .init(width: 430, height: 410)) { DeskSession(model: model) }
+                window.onClose = { [weak self] in self?.deskSession = nil }
+                deskSession = window
             }
             lastCheck = Date()
-            stepAway?.present()
+            deskSession?.present()
             model.recheck()
         case .activity, .lastRun:
             model.lastRun = destination == .lastRun

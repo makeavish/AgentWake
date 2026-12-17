@@ -29,26 +29,86 @@ struct MenuBarModelTests {
     @Test func idleMenuHasTheStandingControlsAndNoEmptyHistory() {
         let menu = model()
         #expect(menu.status.signal == .idle)
-        #expect(menu.controls.map(\.action) == [.stepAway, .timers, .pause])
+        #expect(menu.controls.map(\.action) == [.timers, .pause])
         #expect(menu.footer.map(\.action) == [.settings, .quit])
         #expect(!menu.status.accessibilityLabel.isEmpty)
     }
 
-    @Test func stepAwayHelpDescribesAvailableChoicesAndPrioritizesRecovery() {
-        var menu = model()
-        #expect(menu.help(for: .stepAway).contains("travel"))
-        #expect(verified().help(for: .stepAway).contains("desk session"))
+    @Test func deskCommandOnlyAppearsForPluggedInAgentWorkWithNoExistingMode() {
+        var menu = model(working: true)
+        let task = SessionSummaryRow(agent: .codexCLI, activity: .working, isHolding: true, since: now,
+                                     localID: menu.hold.heldSessionIDs[0])
+        menu.activity.rows = [task]
+        #expect(menu.controls.map(\.action) == [.deskSession, .timers, .pause])
+        #expect(menu.controls.first?.title == "Start Desk Session…")
+        #expect(menu.help(for: .deskSession).contains("current tasks"))
+        // Opening the composer requests a fresh reading before the user can start.
+        menu.now.addTimeInterval(31)
+        #expect(menu.canOfferDeskSession)
+        #expect(!menu.normalSettingConfirmed)
+        for change in [
+            { (m: inout MenuBarModel) in m.power = .battery },
+            { $0.power = .unknown },
+            { $0.lid.automatic = true },
+            { $0.lid.deskDeadline = $0.now.addingTimeInterval(600) },
+            { $0.lid.restoring = true },
+            { $0.lid.status = .heldByOther },
+            { $0.lid.status = .unknown(reason: "read failed") },
+            { $0.changingLid = true },
+            { $0.activity.holdState.isPaused = true },
+            { $0.activity.rows[0].activity = .heldWhileOpen },
+            { $0.activity.holdState.deskSessionIDs = [] },
+            { $0.assertions.heldAssertions = [] }
+        ] as [(inout MenuBarModel) -> Void] {
+            var changed = menu
+            change(&changed)
+            #expect(!changed.canOfferDeskSession)
+            #expect(!changed.controls.contains { $0.action == .deskSession })
+        }
+    }
+
+    @Test func automaticHasDirectActionsAndAnUnverifiedHoldAddsACheck() {
+        var menu = verified()
+        menu.lid.deskDeadline = nil
         menu.lid.automatic = true
-        #expect(menu.help(for: .stepAway).contains("automatic mode"))
+        #expect(menu.controls.map(\.action) == [.endMode, .timers, .pause])
         #expect(menu.help(for: .pause).contains("keep running"))
-        menu.lid.automatic = false
-        menu.activity.holdState.isPaused = true
-        #expect(menu.help(for: .stepAway).contains("back on"))
+        #expect(menu.lidStatus.signal == .verified)
+        menu.now.addTimeInterval(31)
+        #expect(menu.lidStatus.signal == .warning)
+        #expect(menu.controls.map(\.action) == [.checkLid, .endMode, .timers, .pause])
+        #expect(menu.help(for: .checkLid).contains("Lid & Safety"))
         menu.lid.restoring = true
-        #expect(menu.help(for: .stepAway).contains("Keep the lid open"))
+        #expect(menu.controls.first?.action == .endMode)
         #expect(menu.help(for: .endMode).contains("again"))
         for entry in menu.controls + menu.footer {
             #expect(!menu.help(for: entry.action).isEmpty)
+        }
+    }
+
+    @Test func pausedCheckNeedsBothAFreshReadingAndReleasedRequests() {
+        var menu = model()
+        menu.activity.holdState.isPaused = true
+        #expect(menu.controls.map(\.action) == [.checkLid, .resume])
+        #expect(menu.lidStatus.title == "Lid sleep is on")
+        #expect(menu.lidStatus.detail.contains("released"))
+        for change in [
+            { (m: inout MenuBarModel) in m.lid.value = 1 },
+            { $0.lid.value = nil },
+            { $0.lid.checkedAt = nil },
+            { $0.now.addTimeInterval(31) },
+            { $0.lid.checkedAt = $0.now.addingTimeInterval(1) },
+            { $0.lid.status = .heldByOther },
+            { $0.lid.status = .unknown(reason: "read failed") },
+            { $0.lid.restoring = true },
+            { $0.changingLid = true },
+            { $0.sample = .releaseUnconfirmed },
+            { $0.activity.holdState.shouldHold = true }
+        ] as [(inout MenuBarModel) -> Void] {
+            var changed = menu
+            change(&changed)
+            #expect(changed.lidStatus.title != "Lid sleep is on")
+            #expect(!changed.lidStatus.detail.contains("requests released"))
         }
     }
 
@@ -174,7 +234,7 @@ struct MenuBarModelTests {
         #expect(menu.status.signal == .warning)
         menu.activity.holdState.isPaused = true
         #expect(menu.status.signal == .paused)
-        #expect(menu.controls.map(\.action) == [.stepAway, .resume])
+        #expect(menu.controls.map(\.action) == [.checkLid, .resume])
         menu.lid.restoring = true
         #expect(menu.status.signal == .warning)
         #expect(menu.controls.first { $0.action == .resume }?.enabled == false)
@@ -234,7 +294,7 @@ struct MenuBarModelTests {
         #expect(menu.footer.contains { $0.action == .lastRun })
     }
 
-    @Test func stepAwayOnlyListsWorkCoveredByTheCurrentRequest() {
+    @Test func deskSessionOnlyListsWorkCoveredByTheCurrentRequest() {
         var menu = verified()
         let current = UUID(), later = UUID(), manual = UUID()
         menu.lid.deskSessions = [current]
@@ -244,11 +304,11 @@ struct MenuBarModelTests {
                               isHolding: true, since: now, localID: id)
         }
         #expect(menu.sessions.count == 3)
-        #expect(menu.stepAwaySessions.compactMap(\.row.localID) == [current])
+        #expect(menu.deskSessionRows.compactMap(\.row.localID) == [current])
         menu.lid.deskDeadline = nil
-        #expect(menu.stepAwaySessions.compactMap(\.row.localID) == [current, later])
+        #expect(menu.deskSessionRows.compactMap(\.row.localID) == [current, later])
         menu.lid.automatic = true
-        #expect(menu.stepAwaySessions.count == 3)
+        #expect(!menu.canOfferDeskSession)
         #expect(menu.controls.filter { $0.action == .pause }.map(\.title) == ["Pause AgentWake"])
         #expect(menu.pauseNote?.contains("Automatic mode stays off") == true)
     }

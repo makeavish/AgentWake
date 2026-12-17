@@ -21,6 +21,7 @@ struct LidPreferences: View {
     }
 
     private var automaticDescription: String {
+        if snapshot.lid.restoring { return "Restore lid sleep before enabling automatic mode." }
         if snapshot.paused { return "Resume AgentWake before enabling automatic mode." }
         if snapshot.lid.deskDeadline != nil { return "End the desk session to turn on automatic mode." }
         return "Follow agent work across sessions, even after AgentWake reopens."
@@ -28,15 +29,21 @@ struct LidPreferences: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
+            let reading = snapshot.lidStatus
             HStack(spacing: 10) {
-                MoonTile(signal: snapshot.status.signal, size: 42)
+                MoonTile(signal: reading.signal, size: 42)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(snapshot.status.title).font(.system(size: 15, weight: .semibold))
-                    Text(snapshot.status.detail).font(.system(size: 12)).foregroundStyle(Color.subtext)
+                    Text(reading.title).font(.system(size: 15, weight: .semibold))
+                    Text(reading.detail).font(.system(size: 12)).foregroundStyle(Color.subtext)
                 }
                 Spacer()
-                Button("Step Away…") { model.route(.stepAway) }
-                    .help(snapshot.help(for: .stepAway))
+                Button("Check Lid Sleep", action: model.recheck)
+                    .help(snapshot.help(for: .checkLid))
+            }
+            if snapshot.paused && snapshot.normalSettingConfirmed && snapshot.released {
+                Text("An external display can affect sleep. Check that your Mac sleeps before travelling.")
+                    .font(.system(size: 12)).foregroundStyle(Color.subtext)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Surface {
                 SettingRow("Automatic mode", automaticDescription) {
@@ -46,6 +53,18 @@ struct LidPreferences: View {
                     ))
                     .labelsHidden().toggleStyle(.switch)
                     .disabled(!snapshot.lid.automatic && (snapshot.paused || snapshot.canEndMode || model.isolated))
+                }
+                if !snapshot.lid.automatic && !snapshot.paused && !snapshot.lid.restoring {
+                    Divider()
+                    SettingRow("Desk session", deskDescription) {
+                        if snapshot.lid.deskDeadline != nil {
+                            Button("Details…") { model.route(.deskSession) }
+                        } else {
+                            Button("Start…") { model.route(.deskSession) }
+                                .disabled(!snapshot.canOfferDeskSession)
+                                .help(snapshot.help(for: .deskSession))
+                        }
+                    }
                 }
                 Divider()
                 SettingRow("Lid helper", helperDetail) {
@@ -58,11 +77,12 @@ struct LidPreferences: View {
                     }
                 }
             }
-            if snapshot.lid.needsAttention || snapshot.status.signal == .warning {
+            if snapshot.lid.needsAttention || reading.signal == .warning {
                 Surface {
                     SettingRow("Lid sleep", recovery) {
-                        Button("Check Again", action: model.recheck)
-                        if snapshot.canEndMode { Button("Turn Off", action: model.endMode) }
+                        if snapshot.canEndMode {
+                            Button(snapshot.lid.restoring ? "Retry Restore" : "Turn Off", action: model.endMode)
+                        }
                     }
                 }
             }
@@ -92,6 +112,16 @@ struct LidPreferences: View {
         } message: {
             Text("End closed-lid mode, check the setting, then remove the system service. macOS may ask for administrator approval.")
         }
+    }
+
+    private var deskDescription: String {
+        if let end = snapshot.lid.deskDeadline {
+            return "Ends by \(WakeTime.time(end, relativeTo: snapshot.now)) or when you unplug."
+        }
+        if snapshot.power != .ac { return "Plug in your Mac to start a one-time session." }
+        if snapshot.deskCandidates.isEmpty { return "Start a task in a connected agent to use this mode." }
+        if !snapshot.canOfferDeskSession { return "Check the lid setting before starting a session." }
+        return "Set a time limit for current tasks with the lid closed."
     }
 
     private var recovery: String {

@@ -1,9 +1,8 @@
 import AgentWakeCore
 import SwiftUI
 
-struct StepAway: View {
+struct DeskSession: View {
     @ObservedObject var model: WakeModel
-    @ViewState private var travel = false
     @ViewState private var duration = 90
     @ViewState private var consent = false
 
@@ -12,16 +11,11 @@ struct StepAway: View {
     private var minutes: Int { min(duration, limit) }
     private var end: Date { state.now.addingTimeInterval(TimeInterval(minutes * 60)) }
     private var pluggedIn: Bool { state.power == .ac }
-    private var canRequest: Bool {
-        pluggedIn && !state.deskCandidates.isEmpty && state.normalSettingConfirmed &&
-            model.helperState == .ready && !state.paused
-    }
-
     private var header: WakeStatus {
-        if state.changingLid || state.status.signal == .warning || state.hasVerifiedLid || state.paused || state.lid.automatic {
+        if state.changingLid || state.status.signal == .warning || state.canEndMode || state.paused {
             return state.status
         }
-        return travel ? WakeStatus("Pause before you go", "", .paused) : WakeStatus("Keep the lid open", "", .open)
+        return WakeStatus("Keep the lid open", "", .open)
     }
 
     private var meta: String {
@@ -39,32 +33,22 @@ struct StepAway: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            Instrument(title: header.title, subtitle: "", signal: header.signal, detail: meta, size: 76)
-            if !state.canEndMode && !state.paused {
-                Picker("Where are you going?", selection: $travel) {
-                    Text("Leave on desk").tag(false)
-                    Text("Take with me").tag(true)
-                }.labelsHidden().pickerStyle(.segmented)
-            }
+            Instrument(title: header.title, subtitle: "", signal: header.signal, detail: meta, size: 60)
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     if state.changingLid {
                         DetailLine(icon: "clock", title: "Keep the lid open",
                                    text: "You can close this window. The check will continue in the menu bar.")
-                    } else if state.paused {
-                        pauseReport
-                    } else if state.canEndMode {
+                    } else if state.paused || state.lid.automatic || state.lid.restoring {
+                        DetailLine(icon: "laptopcomputer", title: header.detail,
+                                   text: "Review lid sleep in Settings before starting a desk session.")
+                    } else if state.lid.deskDeadline != nil {
                         modeReport
-                    } else if travel {
-                        DetailLine(icon: "pause.circle", title: "Pause until you resume",
-                                   text: "Release wake requests and stop timers. Automatic mode stays off after you resume. Your agents keep running.")
-                        DetailLine(icon: "laptopcomputer", title: "Check the setting",
-                                   text: "AgentWake will read the lid sleep setting again. An external display can still affect sleep.")
                     } else {
                         request
                     }
-                    let sessions = state.stepAwaySessions
-                    if !sessions.isEmpty && !state.paused && (!travel || state.canEndMode) {
+                    let sessions = state.deskSessionRows
+                    if !sessions.isEmpty && !state.paused && !state.lid.automatic && !state.lid.restoring {
                         VStack(spacing: 0) {
                             ForEach(sessions, id: \.row.localID) { session in
                                 Divider()
@@ -100,7 +84,7 @@ struct StepAway: View {
             DetailLine(icon: "exclamationmark.triangle", title: "Last session ended",
                        text: "Closed-lid mode turned off because \(reason.explanation).", warning: true)
         }
-        if state.lid.value == 1 || state.lid.value == nil {
+        if !state.normalSettingConfirmed {
             recovery
         } else if !pluggedIn {
             DetailLine(icon: "powerplug", title: "Connect to power",
@@ -113,7 +97,7 @@ struct StepAway: View {
                        text: "Review what it can change before installing. Installation leaves the lid setting alone.")
         } else {
             DetailLine(icon: "laptopcomputer", title: "Check before closing the lid",
-                       text: "Wait for a verified setting. Unplugging, a safety limit or the end of work can end this session sooner.")
+                       text: "Wait for “Lid sleep is off”. Unplugging, a safety limit or the end of work can end the session sooner.")
         }
     }
 
@@ -125,44 +109,15 @@ struct StepAway: View {
             } else if let end = state.lid.deskDeadline {
                 DetailLine(icon: "clock", title: "Ends by \(WakeTime.time(end, relativeTo: state.now))",
                            text: "Unplugging or a safety limit can end this request sooner.")
-            } else {
-                DetailLine(icon: "arrow.triangle.2.circlepath", title: "Automatic mode",
-                           text: "Follows agent work, including future sessions. Lid sleep returns about two minutes after work ends.")
             }
-        } else if state.lid.status == .armedIdle {
-            DetailLine(icon: "arrow.triangle.2.circlepath", title: "Automatic mode is on",
-                       text: "New work can disable lid sleep. End automatic mode to start a single desk session.")
         } else {
             recovery
         }
     }
 
-    @ViewBuilder private var pauseReport: some View {
-        DetailLine(icon: state.released ? "checkmark.circle" : "exclamationmark.triangle",
-                   title: state.released ? "AgentWake released its requests" : "Release unconfirmed",
-                   text: "\(state.paused ? "Paused" : "Pausing") · \(state.status.signal == .paused ? state.status.detail : "Check again before travelling")",
-                   warning: !state.released)
-        Divider()
-        if state.normalSettingConfirmed {
-            DetailLine(icon: "checkmark.circle", title: "Lid sleep setting on",
-                       text: "macOS reported the normal setting. An external display can affect sleep. Check that your Mac sleeps before travelling.")
-        } else {
-            recovery
-        }
-    }
-
-    @ViewBuilder private var recovery: some View {
-        let text: String = {
-            if state.lid.restoring { return "Restoration hasn’t been confirmed. Keep the lid open, then check the setting again." }
-            if state.lid.status == .heldByOther { return "AgentWake has no record of changing this setting. Stop any other wake utility, then check again." }
-            if state.lid.status == .needsHelper { return "End automatic mode, then check the helper in Settings." }
-            return "A recent reading is required. Keep the lid open and check again."
-        }()
-        DetailLine(icon: "exclamationmark.triangle", title: "Check lid sleep", text: text, warning: true)
-        HStack {
-            Button("Check Again", action: model.recheck)
-            Button("Lid & Safety…") { model.route(.settings(.lid)) }
-        }
+    private var recovery: some View {
+        DetailLine(icon: "exclamationmark.triangle", title: "Check lid sleep",
+                   text: "Keep the lid open until AgentWake confirms the setting.", warning: true)
     }
 
     @ViewBuilder private var actions: some View {
@@ -173,38 +128,23 @@ struct StepAway: View {
                 Text("Checking…").foregroundStyle(Color.subtext)
                 Spacer()
             }.frame(height: 31)
-        } else if state.paused {
-            if state.canEndMode {
-                Button { model.endMode() } label: { Text("Retry Restoring Lid Sleep").frame(maxWidth: .infinity) }
-                    .buttonStyle(SteelKey())
-            } else {
-                Button { model.resume() } label: { Text("Resume with Lid Open").frame(maxWidth: .infinity) }
-                    .buttonStyle(SteelKey())
-            }
-        } else if state.canEndMode {
-            HStack(spacing: 9) {
-                Button(state.lid.restoring ? "Retry Restore" : "End Closed-Lid Mode", action: model.endMode)
-                    .buttonStyle(SteelKey(secondary: true))
-                Button { model.pause() } label: { Text("Pause AgentWake").frame(maxWidth: .infinity) }.buttonStyle(SteelKey())
-            }
-            if state.lid.automatic {
-                Text("Pausing turns off automatic mode until you turn it on again.")
-                    .font(.system(size: 12)).foregroundStyle(Color.subtext).fixedSize(horizontal: false, vertical: true)
-            }
-        } else if travel {
-            Button { model.pause() } label: { Text("Pause AgentWake and Check").frame(maxWidth: .infinity) }
-                .buttonStyle(SteelKey())
-        } else if pluggedIn, !state.deskCandidates.isEmpty, state.normalSettingConfirmed,
-                  let helper = model.helperState, helper != .ready {
-            Button { consent = true } label: { Text("Review Helper…").frame(maxWidth: .infinity) }
-                .buttonStyle(SteelKey()).disabled(model.isolated)
-        } else if !state.normalSettingConfirmed && state.lid.value == 0 {
+        } else if state.paused || state.lid.automatic || state.lid.restoring || state.lid.status == .heldByOther {
+            Button("Lid & Safety…") { model.route(.settings(.lid)) }
+                .buttonStyle(SteelKey(secondary: true))
+        } else if state.lid.deskDeadline != nil {
+            Button { model.endMode() } label: {
+                Text("End Closed-Lid Mode").frame(maxWidth: .infinity)
+            }.buttonStyle(SteelKey(secondary: true))
+        } else if !state.normalSettingConfirmed {
             Button { model.recheck() } label: { Text("Check Lid Sleep Again").frame(maxWidth: .infinity) }
                 .buttonStyle(SteelKey())
+        } else if state.canOfferDeskSession, let helper = model.helperState, helper != .ready {
+            Button { consent = true } label: { Text("Review Helper…").frame(maxWidth: .infinity) }
+                .buttonStyle(SteelKey()).disabled(model.isolated)
         } else {
             Button { model.startDesk(until: end, sessions: state.deskCandidates) } label: {
-                Text("Request Closed-Lid Mode").frame(maxWidth: .infinity)
-            }.buttonStyle(SteelKey()).disabled(!canRequest)
+                Text("Start Desk Session").frame(maxWidth: .infinity)
+            }.buttonStyle(SteelKey()).disabled(!state.canOfferDeskSession || model.helperState != .ready)
         }
     }
 }

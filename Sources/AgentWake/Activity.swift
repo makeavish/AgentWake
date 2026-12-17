@@ -84,6 +84,7 @@ struct Activity: View {
                 }
             }
             HStack {
+                Spacer()
                 if state.activity.recent.isEmpty {
                     Button { model.route(.settings(.agents)) } label: {
                         Label("Agent Settings…", systemImage: "gearshape")
@@ -99,9 +100,6 @@ struct Activity: View {
                     }
                     .help(state.help(for: model.lastRun ? .activity : .lastRun))
                 }
-                Spacer()
-                Button("Step Away…") { model.route(.stepAway) }
-                    .help(state.help(for: .stepAway))
             }
             .buttonStyle(.bordered).controlSize(.large)
         }

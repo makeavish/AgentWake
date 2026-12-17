@@ -189,7 +189,7 @@ tell application "System Events"
                                 set outputLines to outputLines & {"menuItem=" & menuItemName}
                                 set outputLines to outputLines & {"menuItemEnabled=" & menuItemName & "=" & (menuItemEnabled as text)}
                             end if
-                            if (menuItemName is "Settings…" or menuItemName is "Quit AgentWake" or menuItemName starts with "Keep " or menuItemName starts with "Pause " or menuItemName starts with "Resume " or menuItemName is "Step Away…" or menuItemName is "End Closed-Lid Mode") and menuItemEnabled then
+                            if (menuItemName is "Settings…" or menuItemName is "Quit AgentWake" or menuItemName starts with "Keep " or menuItemName starts with "Pause " or menuItemName starts with "Resume " or menuItemName is "End Closed-Lid Mode") and menuItemEnabled then
                                 set enabledActionItemFound to true
                             end if
                             if menuItemName is "Settings…" then
@@ -282,9 +282,9 @@ if grep -q '^statusItemFound=true$' "$EVIDENCE_DIR/accessibility-menu-bar.txt" &
     status_item_found=true
 fi
 
-closed_lid_mode_copy_found=false
-if grep -q '^menuItem=Step Away…$' "$EVIDENCE_DIR/accessibility-menu-bar.txt"; then
-    closed_lid_mode_copy_found=true
+pause_control_found=false
+if grep -Eq '^menuItemEnabled=(Pause AgentWake|Resume with Lid Open)=true$' "$EVIDENCE_DIR/accessibility-menu-bar.txt"; then
+    pause_control_found=true
 fi
 
 settings_menu_item_found=false
@@ -307,7 +307,7 @@ fi
 
 result="pass"
 if [[ "$status_item_found" != true ||
-      "$closed_lid_mode_copy_found" != true ||
+      "$pause_control_found" != true ||
       "$settings_menu_item_found" != true ||
       "$settings_window_found" != true ||
       "$cli_reachable" != true ]]; then
@@ -315,13 +315,13 @@ if [[ "$status_item_found" != true ||
 fi
 
 cat >"$OUTPUT_DIR/validation-config.txt" <<EOF
-evidenceFormat=app-ui-smoke-v1
+evidenceFormat=app-ui-smoke-v2
 metadataRedacted=true
 launchVerification=pass
 expectedPID=$expected_pid
 cliReachable=$cli_reachable
 accessibilityStatusItemFound=$status_item_found
-closedLidModeMenuCopyFound=$closed_lid_mode_copy_found
+pauseControlFound=$pause_control_found
 settingsMenuItemPressed=$settings_menu_item_found
 settingsWindowFound=$settings_window_found
 result=$result
@@ -334,7 +334,7 @@ cat >"$OUTPUT_DIR/README.md" <<'EOF'
 
 This package captures live local evidence that the staged AgentWake app bundle
 launches, the CLI can reach it, and macOS Accessibility exposes an AgentWake menu
-bar item with the current status and `Step Away…` command. It also
+bar item with the current status and an enabled pause or resume command. It also
 opens the menu bar Settings item and verifies that CoreGraphics reports an onscreen,
 non-empty `AgentWake Settings` window for the staged app process.
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Shared by the menu bar, Step Away and their accessibility descriptions.
+/// Shared by the menu bar, settings and their accessibility descriptions.
 public enum MoonSignal: String, Sendable {
     case idle, armed, open, checking, verified, paused, warning
 }
@@ -29,7 +29,7 @@ public struct SessionLine: Equatable, Sendable {
 }
 
 public enum MenuAction: Equatable, Sendable {
-    case finishSetup, finishSample, activity, lastRun, stepAway, endMode, stopTimer, timers
+    case finishSetup, finishSample, activity, lastRun, deskSession, checkLid, endMode, stopTimer, timers
     case pause, resume, repair(AgentKind), settings, quit
 }
 
@@ -168,14 +168,38 @@ public struct MenuBarModel: Equatable, Sendable {
         })
     }
 
-    /// Step Away shows the conversations covered by this request. The full
-    /// list, including unrelated work that starts later, remains in Activity.
-    public var stepAwaySessions: [SessionLine] {
-        let covered: Set<UUID>
-        if lid.automatic { covered = Set(hold.heldSessionIDs) }
-        else if lid.deskDeadline != nil { covered = lid.deskSessions.intersection(hold.deskSessionIDs) }
-        else { covered = deskCandidates }
+    /// Opening the duration picker is separate from starting the session.
+    /// The latter requires a fresh readback and the approved helper.
+    public var canOfferDeskSession: Bool {
+        guard !canEndMode, !paused, !changingLid, power == .ac, !deskCandidates.isEmpty else { return false }
+        switch lid.status {
+        case .off, .cutoff: return true
+        default: return false
+        }
+    }
+
+    /// A new conversation cannot extend an existing desk session.
+    public var deskSessionRows: [SessionLine] {
+        let covered = lid.deskDeadline == nil ? deskCandidates : lid.deskSessions.intersection(hold.deskSessionIDs)
         return sessions.filter { $0.row.localID.map(covered.contains) == true }
+    }
+
+    /// The pane reports the setting separately from open-lid wake requests.
+    public var lidStatus: WakeStatus {
+        if changingLid || canEndMode { return status }
+        switch lid.status {
+        case .off, .cutoff: break
+        default: return status
+        }
+        if paused && !released {
+            return WakeStatus("Release unconfirmed", "Keep the lid open and check again", .warning)
+        }
+        guard normalSettingConfirmed, let checked = lid.checkedAt else {
+            return WakeStatus("Check lid sleep", "Keep the lid open until the setting is confirmed", .checking)
+        }
+        let time = WakeTime.time(checked, relativeTo: now)
+        let detail = paused ? "Checked \(time) · Wake requests released" : "Checked \(time)"
+        return WakeStatus("Lid sleep is on", detail, paused ? .paused : .idle)
     }
 
     public var status: WakeStatus {
@@ -258,13 +282,10 @@ public struct MenuBarModel: Equatable, Sendable {
 
     public func help(for action: MenuAction) -> String {
         switch action {
-        case .stepAway:
-            if changingLid { return "Check progress before closing the lid." }
-            if lid.restoring { return "Keep the lid open and check why lid sleep hasn’t been restored." }
-            if paused { return "Check whether lid sleep is back on before you take your Mac with you." }
-            if lid.automatic { return "Check lid sleep, turn off automatic mode, or pause AgentWake before you go." }
-            if lid.deskDeadline != nil { return "Review or end your desk session before taking your Mac with you." }
-            return "Set up closed-lid work at your desk or pause AgentWake for travel."
+        case .deskSession:
+            return "Choose how long to keep this plugged-in Mac awake with the lid closed for current tasks."
+        case .checkLid:
+            return "Check the lid sleep setting and see the result in Lid & Safety."
         case .endMode:
             return lid.restoring
                 ? "Try to restore lid sleep again. Keep the lid open until the check succeeds."
@@ -309,7 +330,11 @@ public struct MenuBarModel: Equatable, Sendable {
                 add(.repair(agent), "Check \(agent.displayName) Setup…")
             }
         }
-        add(.stepAway, "Step Away…")
+        if canOfferDeskSession {
+            add(.deskSession, "Start Desk Session…")
+        } else if !lid.restoring && (paused || lid.needsAttention || (lid.status == .active && !hasVerifiedLid)) {
+            add(.checkLid, "Check Lid Sleep…", enabled: !changingLid)
+        }
         if canEndMode { add(.endMode, lid.restoring ? "Retry Restoring Lid Sleep" : "End Closed-Lid Mode", enabled: !changingLid) }
         if paused {
             add(.resume, "Resume with Lid Open", enabled: !canEndMode)

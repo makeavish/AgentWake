@@ -40,20 +40,20 @@ Previews start with your next message in a connected agent. AgentWake never read
 
 ## Closed-Lid Mode
 
-**Step Away…** opens a check of your lid settings. Opening it leaves your sleep mode unchanged. If automatic mode is already on, you can end it or pause AgentWake directly from the menu. Pausing leaves your agent processes running.
+For one session, plug in your Mac, leave it on a hard surface with airflow and start a task in a connected agent. With automatic mode off, choose **Start Desk Session** from the moon menu. If the command is missing, open **Settings → Lid & Safety** to see what’s needed.
 
 <p align="center">
-  <img src="assets/step-away.png" width="460" alt="Step Away offers a plugged-in, 90-minute request for two example agent sessions. The lid must stay open until a check succeeds." />
+  <img src="assets/desk-session.png" width="430" alt="The Desk Session window shows a 90-minute request for two active Codex tasks. Keep the lid open until the check succeeds." />
 </p>
 
-For one session, plug in the Mac, leave it on a hard surface with airflow, and start a task. Choose **Step Away → Leave on desk**, set an end time and review the helper if prompted. Installing the helper and requesting the setting are separate actions. Wait for **Lid sleep is off** with a recent check before closing the lid.
+Choose a duration, then select **Start Desk Session**. If prompted, review and install the helper first. Installing the helper leaves lid sleep unchanged. Wait for **Lid sleep is off** before closing the lid.
 
 - A desk session follows the conversations active when you requested it. Starting unrelated work won’t extend it. The helper ends the request on loss of external power, even if the app stops responding.
 - For ongoing use, **Settings → Lid & Safety → Automatic mode** follows agent work across sessions and restarts. It can work on battery down to your chosen floor. Turn off automatic mode to request a single desk session.
 - Both modes normally allow about two minutes after work ends for the next turn to start. The approved deadline and safety limits still apply. **End Closed-Lid Mode** asks for restoration immediately.
 - In **Pause AgentWake**, pick a duration or **Until I Resume**. Pausing ends both kinds of closed-lid request and stops timers. When a pause ends, monitoring resumes with the lid open. Turn automatic mode back on separately if you want it.
 
-The check confirms a system setting. It can’t predict physical sleep, power loss or the behavior of an external display. Before travelling, pause AgentWake and check that your Mac actually sleeps.
+The check confirms a system setting. It can’t predict physical sleep, power loss or the behavior of an external display. Before travelling, choose **Pause AgentWake → Until I Resume**, then **Check Lid Sleep**. Lid & Safety shows the latest reading and whether AgentWake released its requests. Check that your Mac actually sleeps.
 
 ### Limits and upgrades
 
@@ -63,7 +63,7 @@ The helper distributed with 0.4.1 and 0.4.2 can continue automatic mode. A desk 
 
 ### Restore lid sleep
 
-Open the lid, choose **End Closed-Lid Mode**, then check **Step Away**. If the app can’t confirm restoration, keep it open and use **Check Again**. A failed renewal triggers an immediate restore attempt. If the helper repeatedly fails to save a request, end the mode and check **Lid & Safety** for an update. AgentWake retains its recovery record until it confirms the change. If another tool disabled lid sleep, or no ownership record remains, AgentWake leaves the setting alone.
+Open the lid, choose **End Closed-Lid Mode**, then open **Settings → Lid & Safety → Check Lid Sleep**. If the app can’t confirm restoration, keep the lid open and choose **Retry Restoring Lid Sleep** in the moon menu. A failed renewal triggers an immediate restore attempt. If the helper repeatedly fails to save a request, end the mode and check **Lid & Safety** for an update. AgentWake retains its recovery record until it confirms the change. If another tool disabled lid sleep, or no ownership record remains, AgentWake leaves the setting alone.
 
 For a Mac affected by the old 0.4.0 recovery bug, first check that no other app needs the setting. Run `pmset -g live`. If `SleepDisabled 1` remains after turning off Closed-Lid Mode and you know the setting should be off, run `sudo pmset disablesleep 0`. This changes the system setting for the entire Mac. Run `pmset -g live` again to check. A missing row is inconclusive.
 

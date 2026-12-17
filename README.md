@@ -36,7 +36,7 @@ AgentWake keeps your Mac awake until **both** tasks finish. You can leave the te
 - **Tell your tasks apart.** Open the moon in the menu bar to see which conversations are still running. Turn on **Settings → General → Show task previews** to see the beginning of your latest message under each task.
 - **Catch a question.** When an agent asks for input, AgentWake gives you 15 minutes to respond. Enable local notifications in Settings to see when an agent needs you.
 - **Use a timer instead.** Choose **Keep Awake For** without connecting either agent.
-- **Take your Mac with you.** Use **Step Away** to pause AgentWake, end its timers and check the lid setting. Your agents keep running until macOS sleeps or they finish.
+- **Take your Mac with you.** Choose **Pause AgentWake → Until I Resume**, then **Check Lid Sleep**. Pausing ends timers and turns off automatic mode. Your agents can keep running until macOS sleeps.
 
 ## Install
 
@@ -56,9 +56,11 @@ Already using AgentWake? Your connections and automatic mode preference carry ov
 
 ## Working with the lid closed
 
-Keep the lid open for normal use. For a plugged-in Mac on a hard, ventilated surface, **Step Away → Leave on desk** lets you request a deadline for the conversations already running. This optional mode needs an administrator-approved helper.
+Keep the lid open for normal use. For a one-time session, plug in your Mac, leave it on a hard surface with airflow and start a task. Choose **Start Desk Session** from the moon menu and set an end time. This covers only the conversations already running.
 
-Wait for **Lid sleep is off** and a fresh check time before closing the lid. The cyan moon confirms the macOS setting. Other hardware and power conditions can still interrupt a task. Unplugging, a safety limit, or the end of work can end the request early.
+For ongoing use, enable **Settings → Lid & Safety → Automatic mode**. Both modes need an administrator-approved helper.
+
+Wait for **Lid sleep is off** before closing the lid. The cyan moon confirms the macOS setting. Other hardware and power conditions can still interrupt a task. Unplugging, a safety limit, or the end of work can end the request early.
 
 [Desk sessions, automatic mode and lid sleep recovery](docs/user-guide.md#closed-lid-mode)
 
