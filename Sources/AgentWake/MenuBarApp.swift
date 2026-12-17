@@ -283,7 +283,6 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         guard (state.controls + state.footer).contains(where: { $0.action == action && $0.enabled }) else { return }
         switch action {
         case .finishSetup: model.resumeSetup()
-        case .finishSample: model.finishSample()
         case .activity: present(.activity)
         case .lastRun: present(.lastRun)
         case .deskSession: present(.deskSession)
@@ -307,10 +306,7 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
             if setup == nil {
                 let window = MacWindow(title: "AgentWake", size: setupSize(model.screen)) { Onboarding(model: model) }
                 window.onFocus = { [weak self] in self?.model.refreshLoginState() }
-                window.onClose = { [weak self] in
-                    self?.model.finishSample()
-                    self?.setup = nil
-                }
+                window.onClose = { [weak self] in self?.setup = nil }
                 setup = window
             }
             setup?.present()

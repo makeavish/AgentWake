@@ -166,6 +166,17 @@ struct SetupTests {
         #expect(try next.load().setup == nil)
     }
 
+    @Test func legacyTimersPageResumesOnTheAgentPickerWithoutChangingPreferences() throws {
+        let original = AgentWakeSettings(launchAtLogin: true, hasCompletedOnboarding: false)
+        var saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+        saved["setup"] = ["page": "manual", "selected": [AgentKind.codexCLI.rawValue]]
+        let loaded = try JSONDecoder().decode(AgentWakeSettings.self, from: JSONSerialization.data(withJSONObject: saved))
+        #expect(loaded.setup == .init(.choose, selected: [.codexCLI]))
+        #expect(loaded.launchAtLogin && !loaded.hasCompletedOnboarding)
+        #expect(loaded.integrationStates == original.integrationStates)
+        #expect(try JSONDecoder().decode(AgentWakeSettings.self, from: JSONEncoder().encode(loaded)) == loaded)
+    }
+
     @Test func openingAndFinishingSetupPreserveTheLoginChoice() throws {
         let s = try Sandbox()
         defer { s.cleanup() }
@@ -379,40 +390,5 @@ struct TurnCheckTests {
         }
         #expect(monitor.deskSessions.isEmpty)
         #expect(monitor.activitySnapshot().recent.first?.reason == .finished)
-    }
-}
-
-struct SampleRunTests {
-    @Test func sampleIsBoundedIdempotentAndIndependent() {
-        var next: UInt32 = 1
-        var released: [UInt32] = []
-        let sample = SampleRun(create: { defer { next += 1 }; return next },
-                               held: { _ in true }, release: { released.append($0); return true })
-        #expect(sample.start() == .running(seconds: 60))
-        #expect(sample.start() == .running(seconds: 60))
-        #expect(sample.snapshot(at: .now.advanced(by: .seconds(30))) == .running(seconds: 30))
-        #expect(sample.snapshot(at: .now.advanced(by: .seconds(61))) == .finished)
-        #expect(sample.finish() == .finished)
-        #expect(released == [1])
-        #expect(sample.start().holding)
-        #expect(sample.finish() == .finished)
-        #expect(released == [1, 2])
-    }
-
-    @Test func refusedRequestsAreNotCalledActiveAndFailedReleasesAreRetried() {
-        let denied = SampleRun(create: { nil }, held: { _ in false }, release: { _ in false })
-        #expect(denied.start() == .declined)
-        #expect(!denied.snapshot.holding)
-        var releases = 0
-        let unverified = SampleRun(create: { 1 }, held: { _ in false }, release: { _ in releases += 1; return true })
-        #expect(unverified.start() == .declined)
-        #expect(releases == 1)
-        var released = false
-        let flaky = SampleRun(create: { 42 }, held: { _ in !released }, release: { _ in released })
-        #expect(flaky.start().holding)
-        #expect(flaky.finish() == .releaseUnconfirmed)
-        #expect(flaky.snapshot.holding)
-        released = true
-        #expect(flaky.snapshot == .finished)
     }
 }

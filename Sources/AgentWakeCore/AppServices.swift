@@ -23,7 +23,6 @@ public struct DisconnectedLidHelperClient: LidHelperClient {
 /// Builds the app's parts and connects them.
 public final class AgentWakeServices: @unchecked Sendable {
     public let paths: AgentWakePaths
-    public let sampleRun: SampleRun
     public let agentMonitor: AgentMonitor
     public let controlServer: ControlServerComponent
     public let assertionManager: AssertionManager
@@ -49,8 +48,6 @@ public final class AgentWakeServices: @unchecked Sendable {
         integrationLocations: IntegrationInstallLocations? = nil
     ) {
         self.paths = paths
-        let sample = SampleRun()
-        self.sampleRun = sample
         let logStore = logStore ?? LogStore(paths: paths)
         self.logStore = logStore
         let settingsStore = settingsStore ?? SettingsStore(paths: paths, logStore: logStore)
@@ -137,9 +134,6 @@ public final class AgentWakeServices: @unchecked Sendable {
         self.controlServer = controlServer ?? ControlServerComponent(
             runtimeStore: ControlRuntimeStore(paths: paths),
             router: DefaultControlCommandRouter(statusProvider: {
-                if case .running(let seconds) = sample.snapshot {
-                    return "AgentWake sample running · \(seconds)s left. Keep the lid open."
-                }
                 let hold = agentMonitor.aggregateHoldState
                 let snapshot = assertionManager.snapshot
                 if hold.isPaused || hold.isSafetyCutoffActive {
@@ -154,17 +148,16 @@ public final class AgentWakeServices: @unchecked Sendable {
                 agentMonitor.sessionListMessage()
             }, pauseHandler: { duration, receivedAt in
                 try Self.pause(
-                    until: receivedAt.addingTimeInterval(duration), sample: sample, store: settingsStore,
+                    until: receivedAt.addingTimeInterval(duration), store: settingsStore,
                     monitor: agentMonitor, assertions: assertionManager, safety: safetyMonitor, lid: lidController
                 )
             }, releaseNowHandler: { receivedAt in
-                sample.finish()
                 agentMonitor.releaseHeldSessions(at: receivedAt)
                 try settingsStore.stopKeepingMacAwake()
                 agentMonitor.poll()
                 assertionManager.reconcile()
                 lidController.reconcile(shouldHold: false, releaseImmediately: true)
-                if sample.snapshot.holding || assertionManager.snapshot.isHolding || lidController.observation.restoring {
+                if assertionManager.snapshot.isHolding || lidController.observation.restoring {
                     throw ClosedLidModeError.releaseFailed("Release is unconfirmed. Keep the lid open and check again.")
                 }
             }, integrationsListProvider: {
@@ -238,7 +231,6 @@ public final class AgentWakeServices: @unchecked Sendable {
     }
 
     public func stopAll() {
-        sampleRun.finish()
         logStore.append(kind: .appStopped, message: "AgentWake stopped")
         closedLidSafetyMonitor.stop()
         do {
@@ -282,16 +274,15 @@ public final class AgentWakeServices: @unchecked Sendable {
 
     public func pause(until: Date?) throws {
         try Self.pause(
-            until: until, sample: sampleRun, store: settingsStore, monitor: agentMonitor,
+            until: until, store: settingsStore, monitor: agentMonitor,
             assertions: assertionManager, safety: closedLidSafetyMonitor, lid: closedLidModeController
         )
     }
 
     private static func pause(
-        until: Date?, sample: SampleRun, store: SettingsStore, monitor: AgentMonitor,
+        until: Date?, store: SettingsStore, monitor: AgentMonitor,
         assertions: AssertionManager, safety: ClosedLidSafetyMonitor, lid: ClosedLidModeController
     ) throws {
-        let result = sample.finish()
         try store.pauseSleepProtection(until: until)
         monitor.poll()
         assertions.reconcile()
@@ -299,7 +290,7 @@ public final class AgentWakeServices: @unchecked Sendable {
         // pause must never re-arm the privileged mode on expiry.
         safety.evaluateNow()
         lid.checkNow()
-        if assertions.snapshot.isHolding || result.holding || lid.observation.restoring {
+        if assertions.snapshot.isHolding || lid.observation.restoring {
             throw ClosedLidModeError.releaseFailed("A request still needs attention. Keep the lid open and check again.")
         }
     }

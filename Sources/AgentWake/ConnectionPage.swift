@@ -67,7 +67,6 @@ struct ConnectionPage: View {
                 }
                 Spacer()
                 if complete {
-                    Button("Try for 1 Minute", action: model.sample).buttonStyle(QuietButton()).disabled(model.snapshot.paused)
                     Button("Done") { model.completeSetup() }.buttonStyle(SteelKey()).keyboardShortcut(.defaultAction)
                 } else if verifying {
                     Button("Troubleshoot…") { model.route(.settings(.agents)) }.buttonStyle(QuietButton())

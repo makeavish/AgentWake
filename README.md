@@ -23,7 +23,7 @@ Your display can turn off while your agent keeps going.</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/welcome-dark.png" />
-  <img src="docs/assets/welcome-light.png" width="636" alt="AgentWake’s welcome window offers a one-minute sample or a shortcut to setup." />
+  <img src="docs/assets/welcome-light.png" width="636" alt="AgentWake’s welcome window with a Choose Agents button." />
 </picture>
 
 </div>
@@ -46,11 +46,9 @@ AgentWake keeps your Mac awake until **both** tasks finish. You can leave the te
 
 ### First run
 
-Choose **Try a Sample Run** to see the moon change for one minute. It makes a real request to prevent idle sleep with the lid open. You can end it early. It leaves your agent files alone.
+Click **Choose Agents**. We recommend turning on **Open at login** so AgentWake is ready when you sign in. It’s optional and you can change it later in **Settings → General**.
 
-We recommend turning on **Open at login** during setup so AgentWake is ready for your first task after you sign in. It’s optional. You can change it later in **Settings → General**.
-
-1. Select Claude Code, Codex, or both. **Review Changes** shows the files and commands before anything is written.
+1. Select Claude Code, Codex, or both. **Review Changes** shows the proposed edits before AgentWake writes to your agent files.
 2. Connect your selection. In a new local session, check `/hooks`. In Codex, approve only the AgentWake entries that match the preview.
 3. Run a short task in each agent. AgentWake checks for the start and finish of the same turn. **Finish Later** leaves a shortcut in the menu bar.
 

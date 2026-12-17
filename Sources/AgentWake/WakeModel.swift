@@ -13,7 +13,7 @@ enum Destination: Equatable {
 }
 
 enum SetupScreen: Equatable {
-    case welcome, sample, choose, review, verify, manual
+    case welcome, choose, review, verify
 }
 
 enum ConnectionHealth: Equatable, Sendable {
@@ -51,7 +51,6 @@ final class WakeModel: ObservableObject {
     private var checkingHelper = false
     private var checkingFiles = false
     private var updatingSetup = true
-    private var sampleReturn = SetupScreen.choose
     var busy: Bool { operation != nil }
 
     init(_ services: AgentWakeServices, isolated: Bool = false) {
@@ -66,7 +65,6 @@ final class WakeModel: ObservableObject {
             lid: services.closedLidModeController.observation,
             settings: services.settingsStore.settings,
             assertions: services.assertionManager.snapshot,
-            sample: services.sampleRun.snapshot,
             power: power(), now: Date()
         )
     }
@@ -157,29 +155,9 @@ final class WakeModel: ObservableObject {
             case .review, .verify:
                 screen = .choose
                 if !selected.isEmpty { review(verify: progress.page == .verify) }
-            case .manual: screen = .manual
             }
         }
         route(.setup)
-    }
-
-    func sample() {
-        guard !snapshot.paused, !busy else { return }
-        if screen != .sample { sampleReturn = screen == .verify ? .verify : .choose }
-        _ = services.sampleRun.start()
-        screen = .sample
-        refresh()
-    }
-
-    func finishSample() {
-        services.sampleRun.finish()
-        refresh()
-    }
-
-    func leaveSample() {
-        finishSample()
-        guard !snapshot.sample.holding else { return }
-        if sampleReturn == .verify { screen = .verify } else { choose() }
     }
 
     func choose() {
@@ -249,8 +227,6 @@ final class WakeModel: ObservableObject {
     }
 
     func completeSetup(later: Bool = false) {
-        finishSample()
-        guard !snapshot.sample.holding else { return }
         if !later {
             if screen == .verify, let progress = snapshot.setup, progress.page == .verify {
                 let remaining = progress.pending(in: snapshot.settings).filter { !selected.contains($0) }
@@ -261,13 +237,6 @@ final class WakeModel: ObservableObject {
             }
         }
         route(.setupFinished)
-    }
-
-    func useManually() {
-        finishSample()
-        guard !snapshot.sample.holding else { return }
-        screen = .manual
-        if updatingSetup { saveProgress(.manual) }
     }
 
     func checkFiles() {

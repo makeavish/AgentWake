@@ -6,6 +6,7 @@
 - Remove Step Away from the menu, Activity and Settings. Start Desk Session appears for current agent work when plugged in with automatic mode off. Pause AgentWake and End Closed-Lid Mode stay in the menu.
 - Fix a race where a late Codex model response could keep the Mac awake after its turn ended.
 - Check Lid Sleep opens the latest reading in Lid & Safety when paused or when a check is needed. Failed restores have a direct retry.
+- Go straight from Welcome to choosing agents. The sample run and manual setup page are gone. **Keep Awake For** still offers timers in the menu.
 - Choose **Open at login** during setup to start AgentWake in the menu bar when you sign in. Existing login preferences stay the same.
 - Hover over menu commands for help.
 - Switch between Activity and Last Run with standard Mac buttons. Opening the window with the mouse leaves the buttons unselected.

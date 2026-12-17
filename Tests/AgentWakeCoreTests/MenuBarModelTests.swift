@@ -13,7 +13,7 @@ struct MenuBarModelTests {
         return MenuBarModel(
             activity: activity, lid: lid, settings: .init(hasCompletedOnboarding: true),
             assertions: .init(runState: .started, desiredShouldHold: working, heldAssertions: working ? [assertion] : []),
-            sample: .idle, power: .ac, now: now
+            power: .ac, now: now
         )
     }
 
@@ -118,7 +118,7 @@ struct MenuBarModelTests {
             { $0.lid.status = .unknown(reason: "read failed") },
             { $0.lid.restoring = true },
             { $0.changingLid = true },
-            { $0.sample = .releaseUnconfirmed },
+            { $0.assertions.heldAssertions = [.init(type: .preventUserIdleSystemSleep, id: .init(rawValue: 8))] },
             { $0.activity.holdState.shouldHold = true }
         ] as [(inout MenuBarModel) -> Void] {
             var changed = menu
@@ -265,19 +265,15 @@ struct MenuBarModelTests {
         #expect(menu.controls.allSatisfy { !$0.enabled })
     }
 
-    @Test func manualAndSampleHoldsHaveSeparateStopActions() {
+    @Test func manualTimersKeepTheirStopActionWithoutEnablingADeskSession() {
         var menu = model(working: true)
         menu.activity.holdState.heldSessionIDs.removeAll()
         menu.activity.holdState.isManuallyKeepingAwake = true
         menu.activity.holdState.manualKeepAwakeExpiresAt = now.addingTimeInterval(120)
         #expect(menu.status.detail.contains("Until"))
         #expect(menu.deskCandidates.isEmpty)
-        menu.sample = .running(seconds: 43)
-        #expect(menu.status.detail.contains("0:43"))
-        #expect(menu.controls.contains { $0.action == .finishSample })
         #expect(menu.controls.contains { $0.action == .stopTimer })
-        menu.sample = .releaseUnconfirmed
-        #expect(menu.status.signal == .warning)
+        #expect(!menu.controls.contains { $0.action == .deskSession })
     }
 
     @Test func aPendingReconcileIsNotAReleaseFailure() {

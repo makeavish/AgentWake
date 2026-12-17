@@ -1,10 +1,23 @@
 import Foundation
 
 /// Only the page and agent choices survive a close. Never persist an approval,
-/// proposed file contents, a running sample, or anything that can replay a write.
+/// proposed file contents, or anything that can replay a write.
 public struct SetupProgress: Codable, Equatable, Sendable {
     public enum Page: String, Codable, Sendable {
-        case welcome, choose, review, verify, manual
+        case welcome, choose, review, verify
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            let value = try container.decode(String.self)
+            // A 0.5.0 or 0.5.1 user may have closed the old timers page.
+            if value == "manual" {
+                self = .choose
+            } else if let page = Self(rawValue: value) {
+                self = page
+            } else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown setup page")
+            }
+        }
     }
 
     public var page: Page

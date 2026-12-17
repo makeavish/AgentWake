@@ -29,7 +29,7 @@ public struct SessionLine: Equatable, Sendable {
 }
 
 public enum MenuAction: Equatable, Sendable {
-    case finishSetup, finishSample, activity, lastRun, deskSession, checkLid, endMode, stopTimer, timers
+    case finishSetup, activity, lastRun, deskSession, checkLid, endMode, stopTimer, timers
     case pause, resume, repair(AgentKind), settings, quit
 }
 
@@ -63,10 +63,6 @@ public enum WakeTime {
         default: return date.formatted(date: .abbreviated, time: .shortened)
         }
     }
-
-    public static func countdown(_ seconds: Int) -> String {
-        String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
 }
 
 public struct MenuBarModel: Equatable, Sendable {
@@ -74,7 +70,6 @@ public struct MenuBarModel: Equatable, Sendable {
     public var lid: LidObservation
     public var settings: AgentWakeSettings
     public var assertions: AssertionManagerSnapshot
-    public var sample: SampleRun.State
     public var power: PowerSource
     public var now: Date
     public var changingLid: Bool
@@ -82,14 +77,13 @@ public struct MenuBarModel: Equatable, Sendable {
 
     public init(
         activity: AgentActivitySnapshot, lid: LidObservation, settings: AgentWakeSettings,
-        assertions: AssertionManagerSnapshot, sample: SampleRun.State, power: PowerSource,
+        assertions: AssertionManagerSnapshot, power: PowerSource,
         now: Date, changingLid: Bool = false, busy: Bool = false
     ) {
         self.activity = activity
         self.lid = lid
         self.settings = settings
         self.assertions = assertions
-        self.sample = sample
         self.power = power
         self.now = now
         self.changingLid = changingLid
@@ -108,7 +102,7 @@ public struct MenuBarModel: Equatable, Sendable {
         return checked <= now && now.timeIntervalSince(checked) <= 30
     }
     public var released: Bool {
-        !canEndMode && !assertions.isHolding && !hold.shouldHold && !sample.holding
+        !canEndMode && !assertions.isHolding && !hold.shouldHold
     }
     public var setup: SetupProgress? {
         settings.setup ?? (settings.hasCompletedOnboarding ? nil : SetupProgress(.welcome))
@@ -205,7 +199,7 @@ public struct MenuBarModel: Equatable, Sendable {
     public var status: WakeStatus {
         if changingLid { return WakeStatus("Checking lid sleep…", "Keep the lid open", .checking) }
         if lid.restoring { return WakeStatus("Restore unconfirmed", "Keep the lid open · Check again", .warning) }
-        if sample == .releaseUnconfirmed || (!hold.shouldHold && !assertions.desiredShouldHold && assertions.isHolding) {
+        if !hold.shouldHold && !assertions.desiredShouldHold && assertions.isHolding {
             return WakeStatus("Release unconfirmed", "Check the current requests", .warning)
         }
         switch lid.status {
@@ -236,9 +230,6 @@ public struct MenuBarModel: Equatable, Sendable {
         if case .cutoff(let reason) = lid.status {
             return WakeStatus("Closed-lid mode ended", "Keep the lid open · \(reason.shortName)", .warning)
         }
-        if case .running(let seconds) = sample {
-            return WakeStatus("Idle sleep prevented", "Sample · \(WakeTime.countdown(seconds)) left · Lid open", .open)
-        }
         if hold.shouldHold {
             guard assertions.isHolding else {
                 if assertions.lastErrorDescription != nil {
@@ -267,7 +258,7 @@ public struct MenuBarModel: Equatable, Sendable {
         let rows = sessions
         guard rows.count == 1, let task = rows.first, task.row.activity == .working,
               task.row.isHolding, !task.needsInput, assertions.isHolding, hold.shouldHold,
-              !hold.isManuallyKeepingAwake, !sample.holding, lid.settlingUntil == nil,
+              !hold.isManuallyKeepingAwake, lid.settlingUntil == nil,
               lid.deskDeadline == nil, current.signal == .verified || current.signal == .open
         else { return (current, rows) }
 
@@ -304,8 +295,6 @@ public struct MenuBarModel: Equatable, Sendable {
             return "See which agents are working or waiting for your input."
         case .lastRun:
             return "See when recent tasks ended and why."
-        case .finishSample:
-            return "End the one-minute sample and release its wake request."
         case .finishSetup:
             return "Continue setting up AgentWake where you left off."
         case .repair(let agent):
@@ -322,7 +311,6 @@ public struct MenuBarModel: Equatable, Sendable {
         func add(_ action: MenuAction, _ title: String, enabled: Bool = true) {
             items.append(MenuEntry(action, title, enabled: enabled && !busy))
         }
-        if sample.holding { add(.finishSample, "Finish Sample") }
         if let setup { add(.finishSetup, setup.menuTitle(in: settings)) }
         for agent in AgentKind.allCases {
             let state = settings.integrationStates[agent.id]

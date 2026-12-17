@@ -136,7 +136,7 @@ struct Preferences: View {
                 }
             }
             Surface {
-                SettingRow("Welcome", "Try a one-minute sample or revisit setup.") {
+                SettingRow("Welcome", "Revisit setup and choose your agents.") {
                     Button("Show Welcome…") { model.resumeSetup(welcome: true) }
                 }
                 if model.snapshot.setup != nil {
