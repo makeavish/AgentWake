@@ -126,7 +126,7 @@ struct Preferences: View {
                 SettingRow("Show task previews",
                            "Show up to 60 characters of your latest message in the menu and Activity. Visible during screen sharing.") {
                     Toggle("Show task previews", isOn: Binding(
-                        get: { model.snapshot.settings.showTaskPreviews }, set: model.setTaskPreviews
+                        get: { model.snapshot.settings.showTaskPreviews }, set: { model.setTaskPreviews($0) }
                     )).labelsHidden().toggleStyle(.switch)
                         .help("Starts with your next message. Previews disappear when the turn ends or you turn this off.")
                 }
