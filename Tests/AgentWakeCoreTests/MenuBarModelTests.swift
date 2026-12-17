@@ -67,6 +67,22 @@ struct MenuBarModelTests {
         }
     }
 
+    @Test func anUnclearSettingOrBatteryCutoffOffersACheckWithoutTakingOwnership() {
+        var menu = model(working: true)
+        menu.activity.rows = [.init(agent: .codexCLI, activity: .working, isHolding: true,
+                                    since: now, localID: menu.hold.heldSessionIDs[0])]
+        for status in [ClosedLidStatus.unknown(reason: "read failed"), .heldByOther, .cutoff(.battery)] {
+            menu.lid.status = status
+            menu.power = status == .cutoff(.battery) ? .battery : .ac
+            menu.lid.value = status == .heldByOther ? 1 : nil
+            #expect(menu.controls.map(\.action) == [.checkLid, .timers, .pause])
+            #expect(menu.controls.first?.enabled == true)
+            #expect(menu.controls.first?.title == "Check Lid Sleep…")
+            #expect(!menu.canEndMode)
+            #expect(!menu.canOfferDeskSession)
+        }
+    }
+
     @Test func automaticHasDirectActionsAndAnUnverifiedHoldAddsACheck() {
         var menu = verified()
         menu.lid.deskDeadline = nil

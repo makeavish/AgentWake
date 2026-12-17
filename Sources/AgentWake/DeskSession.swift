@@ -11,6 +11,15 @@ struct DeskSession: View {
     private var minutes: Int { min(duration, limit) }
     private var end: Date { state.now.addingTimeInterval(TimeInterval(minutes * 60)) }
     private var pluggedIn: Bool { state.power == .ac }
+
+    // The picker can outlive a change made from the menu or Settings.
+    private var unavailableReason: String? {
+        if state.lid.restoring { return "Keep the lid open. Retry restoring lid sleep in Lid & Safety." }
+        if state.paused { return "Resume AgentWake from the menu bar before starting a desk session." }
+        if state.lid.automatic { return "Turn off automatic mode to start a one-time session for current tasks." }
+        return nil
+    }
+
     private var header: WakeStatus {
         if state.changingLid || state.status.signal == .warning || state.canEndMode || state.paused {
             return state.status
@@ -39,16 +48,15 @@ struct DeskSession: View {
                     if state.changingLid {
                         DetailLine(icon: "clock", title: "Keep the lid open",
                                    text: "You can close this window. The check will continue in the menu bar.")
-                    } else if state.paused || state.lid.automatic || state.lid.restoring {
-                        DetailLine(icon: "laptopcomputer", title: header.detail,
-                                   text: "Review lid sleep in Settings before starting a desk session.")
+                    } else if let unavailableReason {
+                        DetailLine(icon: "laptopcomputer", title: "Desk session unavailable", text: unavailableReason)
                     } else if state.lid.deskDeadline != nil {
                         modeReport
                     } else {
                         request
                     }
                     let sessions = state.deskSessionRows
-                    if !sessions.isEmpty && !state.paused && !state.lid.automatic && !state.lid.restoring {
+                    if !sessions.isEmpty && unavailableReason == nil {
                         VStack(spacing: 0) {
                             ForEach(sessions, id: \.row.localID) { session in
                                 Divider()
@@ -128,7 +136,7 @@ struct DeskSession: View {
                 Text("Checking…").foregroundStyle(Color.subtext)
                 Spacer()
             }.frame(height: 31)
-        } else if state.paused || state.lid.automatic || state.lid.restoring || state.lid.status == .heldByOther {
+        } else if unavailableReason != nil || state.lid.status == .heldByOther {
             Button("Lid & Safety…") { model.route(.settings(.lid)) }
                 .buttonStyle(SteelKey(secondary: true))
         } else if state.lid.deskDeadline != nil {
