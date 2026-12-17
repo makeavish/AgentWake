@@ -112,6 +112,12 @@ inside another app, and for wrappers.
 A separate scan by binary name still exists. It only lists open agents in the
 menu and offers "keep awake while open". It never decides a hold.
 
+The menu takes one snapshot of the hold state and the available processes.
+It shows each active conversation and one row per remaining idle process.
+Finished turns stay in memory for late events. A completion alone cannot add
+a process to the menu. A manual process hold has its own lease so that closing
+one of several conversations cannot release it.
+
 ## Delivery
 
 A hook must never slow down or fail the agent. The adapter therefore opens no
@@ -237,8 +243,12 @@ led to the two wrapping each other repeatedly. AgentWake no longer installs a
 `notify` entry. The adapter still accepts being called as one and forwards to
 whatever it wraps, because existing chains on users' machines call it.
 
-An integration is reported as working only after a hook has delivered an event
-since the hooks were last written.
+Claude Code remembers the first hook delivery after installation. For Codex,
+older versions also saved completion notifications as successful deliveries.
+AgentWake ignores that saved value for Codex and reports the time of the last
+work event observed during this run, dated when the hook ran. Session starts
+and completions alone leave the `/hooks` guidance visible. A legacy `notify`
+can still close a named turn even when it runs under a different host.
 
 ## Where this departs from the original design
 

@@ -28,9 +28,6 @@ is done.
 
 Other agents are not supported yet.
 
-The Codex side is built from Codex's hook documentation and has not yet been run
-against a live Codex session with approved hooks. The Claude Code side has.
-
 ## How it decides
 
 A turn is a lease. It opens when you submit a prompt and closes only on a real
@@ -50,9 +47,10 @@ AgentWake identifies the agent process as the ancestor that every hook run
 shares, and watches that process for exit. It does not match binary names, so it
 works however the agent was installed or wrapped.
 
-The menu shows what AgentWake is doing and why: working, waiting on you,
-background work, or idle. If macOS refuses the request to stay awake, the menu
-says so instead of showing "keeping awake".
+The menu counts active conversations separately. Two Codex threads sharing
+one process can finish independently. When both finish, the idle process
+appears once. **Keep Awake While This Process Is Open** keeps the Mac awake
+between turns until the process quits. A shared host can outlive a chat tab.
 
 ## Lid-Closed Awake
 
@@ -132,9 +130,11 @@ The hooks run in the background, open no connection and wait for nothing. Each
 one writes a small event file and exits, so a hook cannot slow down or fail the
 agent, whether or not AgentWake is running.
 
-Codex skips new hooks until you review them. Open Codex, run `/hooks`, and
-approve the AgentWake entries. Until an event actually arrives, AgentWake shows
-the integration as "waiting", not "working".
+Codex skips new hooks until you review them. In Codex, run `/hooks`, approve
+the AgentWake entries and start a task. Look for **Last work event** in
+AgentWake Settings. After a relaunch, AgentWake waits for fresh evidence of
+work. If a task is running and the menu still says **Waiting for work**, check
+that the AgentWake hooks are enabled and approved in Codex.
 
 A backup is taken before each change, and the three most recent are kept.
 Symlinked config files are followed, not replaced.

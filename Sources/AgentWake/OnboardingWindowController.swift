@@ -75,8 +75,8 @@ private final class OnboardingViewController: NSViewController {
         title.font = .preferredFont(forTextStyle: .title1)
 
         let step1 = stepLabel("1. AgentWake adds local hooks so Claude Code and Codex can report session activity.")
-        let step2 = stepLabel("2. Lid-Closed Awake uses an installed helper, approved once in System Settings.")
-        let step3 = stepLabel("3. Open Claude Code or Codex. AgentWake will catch the next session automatically.")
+        let step2 = stepLabel("2. In Codex, run /hooks and approve the AgentWake entries. Start a task to verify detection.")
+        let step3 = stepLabel("3. To work with the lid closed, turn on Lid-Closed Awake in Settings and approve its helper.")
 
         let diffView = NSTextView()
         diffView.isEditable = false

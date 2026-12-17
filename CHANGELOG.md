@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.4.2 - 2026-12-17
+
+- Codex setup now explains how to approve AgentWake in `/hooks`. The menu
+  points there while waiting for work. Settings and diagnostics show the time
+  of the last work event. A completion notice or a saved status from 0.4.1
+  can no longer make an unverified integration look healthy.
+- Active conversations count separately, even when they share a process.
+  The menu counts each idle process once and leaves finished conversations
+  out of the list. A manual hold lasts until that process quits.
+- The macOS download keeps the verified 0.4.1 lid helper. If you already
+  installed that helper, this update requires no new administrator approval.
+
 ## v0.4.1 - 2026-12-17
 
 A rewrite of how AgentWake detects work and how Lid-Closed Awake stays safe.

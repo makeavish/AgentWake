@@ -123,7 +123,7 @@ struct EventPipelineTests {
         )
         monitor.poll()
         #expect(monitor.protectableDetectedSessionCount == 1)
-        #expect(monitor.sessionSummaryMessage() == "1 session open, none working")
+        #expect(monitor.sessionSummaryMessage() == "1 agent process open · No work detected")
 
         #expect(monitor.protectDetectedSessions(at: clock.now) == 1)
         #expect(monitor.aggregateHoldState.shouldHold)
@@ -132,6 +132,132 @@ struct EventPipelineTests {
         inspector.setAlive([])
         monitor.poll()
         #expect(!monitor.aggregateHoldState.shouldHold)
+    }
+
+    @Test func codexCompletionsDoNotVerifyWorkOrCreateOpenProcesses() throws {
+        let inspector = FakeInspector()
+        let host = ProcessRef(pid: ProcessInfo.processInfo.processIdentifier)
+        inspector.setAlive([host])
+        let monitor = AgentMonitor(snapshotProvider: EmptySnapshots(), inspector: inspector)
+        let context = HookAdapterContext(agent: .codexCLI, host: "codex-cli", processID: host.pid, ancestry: [host])
+        let now = Date()
+        for index in 0..<5 {
+            let event = try #require(try HookAdapterMapper.codexNotifyEvent(
+                from: #"{"type":"agent-turn-complete","thread-id":"s\#(index)","turn-id":"t\#(index)"}"#,
+                context: context
+            ))
+            monitor.applyIntegrationEvent(event, at: now)
+        }
+        #expect(monitor.lastEventAt(for: .codexCLI) == nil)
+        #expect(monitor.summaryRows().isEmpty)
+        #expect(monitor.protectableDetectedSessionCount == 0)
+        #expect(monitor.protectDetectedSessions(at: now) == 0)
+        #expect(!monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.sessions.count == 5, "remember closed turns so late starts stay closed")
+    }
+
+    @Test func codexOnlyVerifiesWorkSignalsAndUsesTheOriginalEventTime() {
+        let monitor = AgentMonitor(snapshotProvider: EmptySnapshots(), inspector: FakeInspector())
+        let now = Date()
+        for kind in [HookAdapterEventKind.sessionStarted, .turnFinished, .turnInterrupted, .sessionFinished] {
+            monitor.applyIntegrationEvent(HookAdapterEvent(
+                agent: .codexCLI, host: "codex-cli", event: kind, integrationSessionId: "s", turnID: "old"
+            ), at: now)
+        }
+        #expect(monitor.lastEventAt(for: .codexCLI) == nil)
+        #expect(monitor.summaryRows().isEmpty)
+        let workTime = now.addingTimeInterval(-30)
+        var work = HookAdapterEvent(
+            agent: .codexCLI, host: "codex-cli", event: .toolStarted,
+            integrationSessionId: "s", turnID: "new", occurredAt: workTime
+        )
+        monitor.applyIntegrationEvent(work, at: now)
+        #expect(monitor.lastEventAt(for: .codexCLI) == workTime)
+        #expect(monitor.sessionSummaryMessage() == "1 session kept awake")
+        work.occurredAt = workTime.addingTimeInterval(-10)
+        monitor.applyIntegrationEvent(work, at: now)
+        work.event = .turnFinished
+        work.occurredAt = now
+        monitor.applyIntegrationEvent(work, at: now)
+        #expect(monitor.lastEventAt(for: .codexCLI) == workTime)
+        #expect(!monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.summaryRows().isEmpty)
+    }
+
+    @Test func sharedCodexProcessCountsOnceWhenIdleAndKeepsIndependentActiveTurns() {
+        let inspector = FakeInspector()
+        let agent = ProcessRef(pid: ProcessInfo.processInfo.processIdentifier)
+        inspector.setAlive([agent])
+        let now = Date()
+        let monitor = AgentMonitor(
+            snapshotProvider: FixedSnapshots([ProcessSnapshot(pid: agent.pid, processName: "codex")]),
+            inspector: inspector
+        )
+        monitor.poll()
+        func send(_ kind: HookAdapterEventKind, _ session: String) {
+            monitor.applyIntegrationEvent(HookAdapterEvent(
+                agent: .codexCLI, host: "codex-cli", event: kind,
+                integrationSessionId: session, turnID: session, ancestry: [agent]
+            ), at: now)
+        }
+        for index in 0..<5 {
+            send(.turnStarted, "idle-\(index)")
+            send(.turnFinished, "idle-\(index)")
+        }
+        #expect(monitor.summaryRows().count == 1)
+        #expect(monitor.sessionSummaryMessage() == "1 agent process open · No work detected")
+        #expect(monitor.protectableDetectedSessionCount == 1)
+
+        send(.turnStarted, "a")
+        send(.turnStarted, "b")
+        #expect(monitor.sessionSummaryMessage() == "2 sessions kept awake")
+        #expect(monitor.summaryRows().count == 2)
+        #expect(monitor.protectableDetectedSessionCount == 0)
+        #expect(monitor.protectDetectedSessions(at: now) == 0, "an earlier idle record cannot mask an active thread")
+        send(.turnFinished, "a")
+        #expect(monitor.sessionSummaryMessage() == "1 session kept awake")
+        #expect(monitor.aggregateHoldState.shouldHold)
+        send(.turnFinished, "b")
+        #expect(!monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.protectDetectedSessions(at: now) == 1)
+        send(.sessionFinished, "idle-0")
+        #expect(monitor.aggregateHoldState.shouldHold, "the manual hold belongs to the process")
+        #expect(monitor.protectableDetectedSessionCount == 0)
+        #expect(monitor.summaryRows().count == 1)
+        inspector.setAlive([])
+        monitor.poll()
+        #expect(!monitor.aggregateHoldState.shouldHold)
+    }
+
+    @Test func menuAndActionAgreeWithThreeProcessesAndFiveCompletedThreads() {
+        let inspector = FakeInspector()
+        let host = ProcessRef(pid: ProcessInfo.processInfo.processIdentifier)
+        inspector.setAlive([host])
+        let processes = [host.pid, 100002, 100003].map { ProcessSnapshot(pid: $0, processName: "codex") }
+        let monitor = AgentMonitor(snapshotProvider: FixedSnapshots(processes), inspector: inspector)
+        let now = Date()
+        monitor.poll()
+        for index in 0..<5 {
+            // Pre-upgrade completion records still carry the host's PID.
+            monitor.applyIntegrationEvent(HookAdapterEvent(
+                agent: .codexCLI, host: "codex-cli", event: .turnFinished, pid: host.pid,
+                integrationSessionId: "s\(index)", turnID: "t\(index)"
+            ), at: now)
+        }
+        let idle = monitor.activitySnapshot()
+        #expect(idle.summary == "3 agent processes open · No work detected")
+        #expect(idle.protectableProcessCount == 3)
+        #expect(monitor.summaryRows().count == 3)
+        #expect(!idle.holdState.shouldHold)
+
+        monitor.applyIntegrationEvent(HookAdapterEvent(
+            agent: .codexCLI, host: "codex-cli", event: .turnStarted, pid: host.pid,
+            integrationSessionId: "active", turnID: "new"
+        ), at: now)
+        let working = monitor.activitySnapshot()
+        #expect(working.summary == "1 session kept awake · 2 other processes open")
+        #expect(working.protectableProcessCount == 2)
+        #expect(working.holdState.heldSessionIDs.count == 1)
     }
 
     @Test func activityTrackerNeedsAFullWindowBeforeCallingAProcessQuiet() {

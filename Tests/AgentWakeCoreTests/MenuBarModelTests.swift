@@ -104,7 +104,9 @@ struct MenuBarModelTests {
 
     @Test func openButIdleSessionsCanBeHeldOnRequest() {
         let snapshot = MenuBarModel.snapshot(currentState: .idle, protectableDetectedSessionCount: 2)
-        #expect(item(.protectDetectedSessions, in: snapshot)?.title == "Keep Awake While 2 Sessions Are Open")
+        #expect(item(.protectDetectedSessions, in: snapshot)?.title == "Keep Awake While 2 Processes Are Open")
+        let one = MenuBarModel.snapshot(currentState: .idle, protectableDetectedSessionCount: 1)
+        #expect(item(.protectDetectedSessions, in: one)?.title == "Keep Awake While This Process Is Open")
         let none = MenuBarModel.snapshot(currentState: .idle, protectableDetectedSessionCount: 0)
         #expect(item(.protectDetectedSessions, in: none) == nil)
     }
@@ -134,7 +136,7 @@ struct MenuBarModelTests {
         )
         let snapshot = MenuBarModel.snapshot(currentState: .idle, integrationStatuses: [waiting, working])
         let note = item(.integrationStatus("codex-cli"), in: snapshot)
-        #expect(note?.title == "Codex CLI: waiting for first event")
+        #expect(note?.title == "Codex CLI: Waiting for work · Check /hooks")
         #expect(note?.detail?.contains("/hooks") == true)
         #expect(item(.integrationStatus("claude-code"), in: snapshot) == nil)
         #expect(item(.repairIntegrations, in: snapshot) == nil, "nothing is broken, so nothing to reinstall")

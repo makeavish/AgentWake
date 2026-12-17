@@ -190,7 +190,8 @@ public final class LeaseEngine {
     public private(set) var manualKeepAwakeExpiresAt: Date?
     public private(set) var manualKeepAwakeIsIndefinite = false
     public private(set) var safetyCutoffActive = false
-    /// Most recent hook event seen per agent, for "are hooks delivering?" status.
+    /// Most recent evidence of hook delivery. Codex needs an actual work
+    /// signal because legacy completion notifications can arrive on their own.
     public private(set) var lastEventAtByAgent: [AgentKind: Date] = [:]
 
     public init(policy: LeasePolicy = LeasePolicy()) {
@@ -204,11 +205,13 @@ public final class LeaseEngine {
             return
         }
 
-        lastEventAtByAgent[event.agent] = now
         // When the hook ran, which can be well before it is read here: hooks
         // run in the background, and events wait in the spool while the app is
         // not running.
         let eventTime = min(event.occurredAt ?? now, now)
+        if event.agent != .codexCLI || event.event.reportsWork {
+            lastEventAtByAgent[event.agent] = max(lastEventAtByAgent[event.agent] ?? .distantPast, eventTime)
+        }
         let sessionID = sessionIdentifier(for: event)
         let turnID = turnIdentifier(for: event)
 
@@ -307,7 +310,10 @@ public final class LeaseEngine {
             sessions[index].lastEventAt = now
             sessions[index].lastEventKind = event.event
             sessions[index].newestEventTime = max(sessions[index].newestEventTime ?? eventTime, eventTime)
-            if event.integrationSessionId?.isEmpty == false {
+            // Remember a finish seen before its start without turning the
+            // sender (possibly an older notify wrapper) into an open agent.
+            if event.integrationSessionId?.isEmpty == false,
+               sessions[index].hasOpenWork || (event.backgroundAgentTasks ?? 0) > 0 || (event.backgroundOtherTasks ?? 0) > 0 {
                 adoptAncestry(from: event, at: index)
             }
             // `Stop` is not always final: another Stop hook, or `/goal`, can send
@@ -353,20 +359,21 @@ public final class LeaseEngine {
             }
             noteEvent(event, at: index, now: now)
             closeEverything(at: index, reason: .sessionEnded, now: now, keepManualHold: false)
+            forgetProcess(at: index)
         }
     }
 
     /// Call when a watched process has exited.
     public func processExited(_ process: ProcessRef, at now: Date, isAlive: (ProcessRef) -> Bool = { _ in false }) {
         for index in sessions.indices where sessions[index].process == process {
-            if sessions[index].processConfirmed || sessions[index].origin == .manual {
+            if sessions[index].processConfirmed || !sessions[index].hasOpenWork || sessions[index].origin == .manual {
                 closeEverything(at: index, reason: .processExited, now: now, keepManualHold: false)
                 forgetProcess(at: index)
                 continue
             }
 
-            // The first guess at the agent process can be a short-lived wrapper.
-            // Fall back to the nearest ancestor that is still running.
+            // During work the first guess can be a short-lived wrapper. After
+            // the work ends, a surviving host is not evidence of an open agent.
             let remaining = sessions[index].candidateAncestry.filter { $0 != process }
             sessions[index].candidateAncestry = remaining
             if let next = remaining.first(where: isAlive) {
@@ -392,7 +399,9 @@ public final class LeaseEngine {
     /// Holds the Mac awake for as long as `process` runs, regardless of hooks.
     @discardableResult
     public func holdWhileOpen(agent: AgentKind, process: ProcessRef, at now: Date) -> Bool {
-        if let index = sessions.firstIndex(where: { $0.process == process }) {
+        // Several conversations can share a process. Ending any one of them
+        // must not end the user's explicit process-lifetime hold.
+        if let index = sessions.firstIndex(where: { $0.origin == .manual && $0.process == process }) {
             guard !sessions[index].holdWhileOpen else {
                 return false
             }

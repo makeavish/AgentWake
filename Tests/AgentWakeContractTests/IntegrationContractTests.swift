@@ -572,15 +572,28 @@ struct IntegrationContractTests {
         #expect(snapshot.delivery == .awaitingFirstEvent)
         #expect(snapshot.summary.contains("/hooks"))
 
-        manager.noteEventDelivered(agent: .codexCLI, at: installedAt.addingTimeInterval(5))
+        // Older versions saved a successful delivery even for a legacy notify.
+        var old = try #require(settingsStore.settings.integrationStates["codex-cli"])
+        old.firstEventAt = installedAt.addingTimeInterval(1)
+        try settingsStore.recordIntegrationState(old)
+        #expect(manager.snapshots().first { $0.agentID == "codex-cli" }?.delivery == .awaitingFirstEvent)
+        #expect(manager.statusMessage().contains("codex-cli: installed events=none-yet"))
+        #expect(manager.statusMessage().contains("/hooks"))
+        manager.lastEventProvider = { _ in installedAt.addingTimeInterval(-1) }
+        #expect(manager.snapshots().first { $0.agentID == "codex-cli" }?.delivery == .awaitingFirstEvent)
+
+        let workTime = installedAt.addingTimeInterval(5)
+        manager.lastEventProvider = { $0 == .codexCLI ? workTime : nil }
         snapshot = try #require(manager.snapshots().first { $0.agentID == "codex-cli" })
-        #expect(snapshot.summary == "Working")
+        #expect(snapshot.delivery == .delivering(lastEventAt: workTime))
+        #expect(snapshot.summary.contains("Last work event"))
+        #expect(manager.statusMessage().contains("codex-cli: installed events=work-observed"))
 
         // A second install changes nothing on disk and keeps the verified state.
         let before = try Data(contentsOf: codex.appendingPathComponent("hooks.json"))
         try manager.installIntegration(agentID: "codex-cli")
         #expect(try Data(contentsOf: codex.appendingPathComponent("hooks.json")) == before)
-        #expect(manager.snapshots().first { $0.agentID == "codex-cli" }?.summary == "Working")
+        #expect(manager.snapshots().first { $0.agentID == "codex-cli" }?.delivery == .delivering(lastEventAt: workTime))
 
         try manager.removeIntegration(agentID: "codex-cli")
         #expect(!FileManager.default.fileExists(atPath: codex.appendingPathComponent("hooks.json").path))

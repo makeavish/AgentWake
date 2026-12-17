@@ -13,16 +13,23 @@ OUTPUT_DIR="$ROOT_DIR/.build/release-artifacts"
 VERSION=""
 SIGN_MODE="ad-hoc"
 ALLOW_DIRTY=false
+REUSE_HELPER=""
+REUSE_HELPER_SHA256=""
 
 usage() {
     cat <<'EOF'
 Usage: scripts/package-release.sh --version VERSION [--output-dir DIR] [--no-sign] [--allow-dirty]
+                                  [--reuse-helper FILE SHA256]
 
 Builds a release AgentWake.app bundle and ZIP artifact.
 
 VERSION may be v0.1.0 or 0.1.0. The app bundle version uses the numeric form.
 The release artifact bundles the privileged helper, but does not register or
 activate it during packaging.
+
+For app-only releases, --reuse-helper takes the signed helper from a verified
+earlier release and its expected SHA-256. Use only when the helper and its
+dependencies are unchanged. The default is to build a new helper.
 EOF
 }
 
@@ -55,6 +62,15 @@ while [[ $# -gt 0 ]]; do
         --allow-dirty)
             ALLOW_DIRTY=true
             shift
+            ;;
+        --reuse-helper)
+            if [[ ! -f "${2:-}" || ! "${3:-}" =~ ^[a-f0-9]{64}$ ]]; then
+                echo "--reuse-helper requires a helper file and its SHA-256" >&2
+                exit 2
+            fi
+            REUSE_HELPER="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+            REUSE_HELPER_SHA256="$3"
+            shift 3
             ;;
         --help|-h)
             usage
@@ -118,14 +134,23 @@ cd "$ROOT_DIR"
 
 swift build -c release --product "$APP_NAME"
 swift build -c release --product "$HOOK_ADAPTER_NAME"
-swift build -c release --product "$HELPER_NAME"
+if [[ -z "$REUSE_HELPER" ]]; then
+    swift build -c release --product "$HELPER_NAME"
+fi
 BUILD_DIR="$(swift build -c release --show-bin-path)"
 
 mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_PRIVILEGED_HELPER_TOOLS"
 cp "$BUILD_DIR/$APP_NAME" "$APP_BINARY"
 cp "$BUILD_DIR/$HOOK_ADAPTER_NAME" "$HOOK_ADAPTER_BINARY"
-cp "$BUILD_DIR/$HELPER_NAME" "$HELPER_BINARY"
+cp "${REUSE_HELPER:-$BUILD_DIR/$HELPER_NAME}" "$HELPER_BINARY"
 chmod +x "$APP_BINARY" "$HOOK_ADAPTER_BINARY" "$HELPER_BINARY"
+if [[ -n "$REUSE_HELPER" ]]; then
+    if [[ "$(/usr/bin/shasum -a 256 "$HELPER_BINARY" | awk '{print $1}')" != "$REUSE_HELPER_SHA256" ]]; then
+        echo "Reused helper SHA-256 mismatch" >&2
+        exit 2
+    fi
+    /usr/bin/codesign --verify --strict "$HELPER_BINARY"
+fi
 cp "$APP_ICON_SOURCE" "$APP_RESOURCES/$APP_ICON_NAME.icns"
 cp "$ROOT_DIR/README.md" "$APP_RESOURCES/README.md"
 cp "$ROOT_DIR/CHANGELOG.md" "$APP_RESOURCES/CHANGELOG.md"
@@ -170,7 +195,9 @@ PLIST
 if [[ "$SIGN_MODE" == "ad-hoc" ]]; then
     /usr/bin/codesign --force --sign - --timestamp=none "$APP_BINARY" >/dev/null
     /usr/bin/codesign --force --sign - --timestamp=none "$HOOK_ADAPTER_BINARY" >/dev/null
-    /usr/bin/codesign --force --sign - --timestamp=none "$HELPER_BINARY" >/dev/null
+    if [[ -z "$REUSE_HELPER" ]]; then
+        /usr/bin/codesign --force --sign - --timestamp=none "$HELPER_BINARY" >/dev/null
+    fi
     /usr/bin/codesign --force --sign - --timestamp=none "$APP_BUNDLE" >/dev/null
     /usr/bin/codesign --verify --strict "$APP_BUNDLE" >/dev/null
 fi
@@ -198,6 +225,7 @@ signing=$SIGN_MODE
 dirtyTree=$ALLOW_DIRTY
 bagMode=helper-backed
 helperBundled=true
+helperSHA256=$(/usr/bin/shasum -a 256 "$HELPER_BINARY" | awk '{print $1}')
 helperInstalled=false
 helperLabel=$HELPER_LABEL
 helperBinary=$HELPER_BINARY

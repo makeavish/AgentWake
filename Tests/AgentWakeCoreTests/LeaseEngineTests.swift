@@ -375,6 +375,15 @@ struct LeaseEngineTests {
         #expect(holds(engine, 31))
     }
 
+    @Test func anIdleProcessExitDoesNotPromoteItsDesktopHostToAnOpenAgent() {
+        let engine = LeaseEngine()
+        let host = ProcessRef(pid: 42)
+        engine.apply(event(.sessionStarted, ancestry: [agentProcess, host]), at: at(0))
+        engine.processExited(agentProcess, at: at(1)) { $0 == host }
+        #expect(engine.watchedProcesses.isEmpty)
+        #expect(engine.sessions.first?.process == nil)
+    }
+
     @Test func holdWhileOpenLastsUntilTheProcessExits() {
         let process = ProcessRef(pid: 7, startTime: at(-5))
         let engine = LeaseEngine()

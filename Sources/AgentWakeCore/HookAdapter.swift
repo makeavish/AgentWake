@@ -20,6 +20,19 @@ public enum HookAdapterEventKind: String, Codable, CaseIterable, Equatable, Send
     case subagentStarted = "subagent_started"
     case subagentFinished = "subagent_finished"
     case sessionFinished = "session_finished"
+
+    /// A signal that can start or refresh work. Codex approves each hook
+    /// separately, so a session opening or a completion alone cannot prove this.
+    var reportsWork: Bool {
+        switch self {
+        case .turnStarted, .agentResumed, .toolStarted, .toolFinishedContinuing, .toolFailedContinuing,
+             .activity, .subagentStarted:
+            true
+        case .sessionStarted, .waitingForUser, .turnFinished, .turnFailed, .turnInterrupted,
+             .sessionIdle, .subagentFinished, .sessionFinished:
+            false
+        }
+    }
 }
 
 /// The only data that leaves a hook. Prompts, tool input and output, paths and
@@ -225,15 +238,14 @@ public enum HookAdapterMapper {
         }
 
         let turnID = nonEmptyString(payload["turn-id"]) ?? nonEmptyString(payload["turn_id"])
+        // A notify chain can run under a desktop host long after the agent
+        // exits. It can close a named turn but cannot identify its process.
         return HookAdapterEvent(
             agent: .codexCLI,
             host: context.host,
             event: .turnFinished,
-            pid: context.processID,
-            processStartTime: context.processStartTime,
             integrationSessionId: nonEmptyString(payload["session_id"]) ?? nonEmptyString(payload["thread-id"]),
             turnID: turnID,
-            ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
             occurredAt: context.now(),
             eventID: turnID.map { "codex-\($0)" } ?? context.eventIDProvider()
         )

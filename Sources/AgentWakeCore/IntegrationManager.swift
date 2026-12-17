@@ -46,8 +46,7 @@ public struct IntegrationInstallLocations: Equatable, Sendable {
 
 /// Whether an installed integration is actually delivering events.
 public enum IntegrationDelivery: Equatable, Sendable {
-    /// Hooks are written but no event has arrived since. For Codex this usually
-    /// means the hooks are waiting to be approved with `/hooks`.
+    /// No qualifying event has arrived. Codex requires a work event in this run.
     case awaitingFirstEvent
     case delivering(lastEventAt: Date)
 }
@@ -86,11 +85,14 @@ public struct IntegrationStatusSnapshot: Equatable, Sendable {
         switch status {
         case .installed:
             switch delivery {
-            case .delivering:
+            case .delivering(let lastEventAt):
+                if agentID == AgentKind.codexCLI.rawValue {
+                    return "Last work event \(lastEventAt.formatted(date: .abbreviated, time: .shortened))"
+                }
                 return "Working"
             case .awaitingFirstEvent, nil:
                 if agentID == AgentKind.codexCLI.rawValue {
-                    return "Installed, waiting for Codex to run the hooks. Open Codex and approve them with /hooks."
+                    return "Waiting for Codex activity. If a task is running, check AgentWake’s approvals in /hooks."
                 }
                 return "Installed, waiting for the first event from a new session."
             }
@@ -150,7 +152,7 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
     private let installLocations: IntegrationInstallLocations?
     private let homeDirectory: String
     private let now: @Sendable () -> Date
-    /// Reports when a hook last delivered an event for an agent in this run.
+    /// Reports the last qualifying event in this run, dated when the hook ran.
     public var lastEventProvider: (AgentKind) -> Date? = { _ in nil }
 
     public init(
@@ -210,10 +212,12 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
             let suppression = settings.integrationSuppressions[configuration.id]
             var delivery: IntegrationDelivery?
             if state?.status == .installed, let agent = AgentKind(agentID: configuration.id) {
-                // An event counts only if it arrived after the hooks were last written.
+                // Earlier releases recorded Codex's completion-only notify as
+                // firstEventAt. It cannot verify a single work hook, and Codex
+                // can withdraw trust between launches.
                 if let lastEventAt = lastEventProvider(agent), lastEventAt >= (state?.updatedAt ?? .distantPast) {
                     delivery = .delivering(lastEventAt: lastEventAt)
-                } else if let verifiedAt = state?.firstEventAt {
+                } else if agent != .codexCLI, let verifiedAt = state?.firstEventAt {
                     delivery = .delivering(lastEventAt: verifiedAt)
                 } else {
                     delivery = .awaitingFirstEvent
@@ -238,8 +242,15 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
                 switch snapshot.delivery {
                 case .awaitingFirstEvent:
                     parts.append("events=none-yet")
-                case .delivering:
-                    parts.append("events=arriving")
+                    if snapshot.agentID == AgentKind.codexCLI.rawValue {
+                        parts.append("check=/hooks")
+                    }
+                case .delivering(let lastEventAt):
+                    if snapshot.agentID == AgentKind.codexCLI.rawValue {
+                        parts.append("events=work-observed lastWorkAt=\(lastEventAt.ISO8601Format())")
+                    } else {
+                        parts.append("events=arriving")
+                    }
                 case nil:
                     break
                 }
@@ -300,10 +311,9 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
         }
     }
 
-    /// Records that hooks for `agent` delivered an event, so the status stays
-    /// "working" across restarts.
+    /// Only integrations without per-hook approvals remember delivery across launches.
     public func noteEventDelivered(agent: AgentKind, at date: Date) {
-        guard let settingsStore,
+        guard agent != .codexCLI, let settingsStore,
               var state = settingsStore.settings.integrationStates[agent.rawValue],
               state.status == .installed,
               state.firstEventAt == nil,

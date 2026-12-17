@@ -54,7 +54,8 @@ final class MenuBarApp: NSObject {
     }
 
     private func refreshState() {
-        let nextState = derivedState()
+        let activity = services.agentMonitor.activitySnapshot()
+        let nextState = derivedState(from: activity.holdState)
         let shouldRender = nextState != currentState || statusItem.menu == nil
         currentState = nextState
 
@@ -66,27 +67,27 @@ final class MenuBarApp: NSObject {
             )
         }
 
-        renderMenu()
+        renderMenu(activity)
     }
 
-    private func derivedState() -> AgentWakeState {
+    private func derivedState(from holdState: AgentAggregateHoldState) -> AgentWakeState {
         let assertions = services.assertionManager.snapshot
         // "Not held yet" right after a turn starts is normal. Only a recorded
         // error means the system refused.
         let held = assertions.isHolding || assertions.lastErrorDescription == nil
-        return AgentWakeState.derived(from: services.agentMonitor.aggregateHoldState, assertionHeld: held)
+        return AgentWakeState.derived(from: holdState, assertionHeld: held)
     }
 
-    private func renderMenu() {
-        let holdState = services.agentMonitor.aggregateHoldState
+    private func renderMenu(_ activity: AgentActivitySnapshot) {
+        let holdState = activity.holdState
         let snapshot = MenuBarModel.snapshot(
             currentState: currentState,
-            sessionSummary: services.agentMonitor.sessionSummaryMessage(),
+            sessionSummary: activity.summary,
             closedLidStatus: services.closedLidModeController.status(),
             closedLidArmed: services.closedLidModeController.isArmed,
             closedLidActionInFlight: closedLidModeActionInFlight,
-            protectableDetectedSessionCount: services.agentMonitor.protectableDetectedSessionCount,
-            isSleepProtectionPaused: isSleepProtectionPaused,
+            protectableDetectedSessionCount: activity.protectableProcessCount,
+            isSleepProtectionPaused: holdState.isPaused,
             isManualKeepMacActive: holdState.isManuallyKeepingAwake,
             manualKeepMacActiveDetail: manualKeepMacActiveDetail(for: holdState),
             integrationStatuses: services.integrationManager.snapshots()
@@ -139,10 +140,6 @@ final class MenuBarApp: NSObject {
             // when the menu bar and app appearances differ.
             return nil
         }
-    }
-
-    private var isSleepProtectionPaused: Bool {
-        services.agentMonitor.aggregateHoldState.isPaused
     }
 
     private func makeMenu(from snapshot: MenuBarSnapshot) -> NSMenu {

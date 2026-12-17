@@ -6,7 +6,15 @@ public struct DetectedAgentProcess: Equatable, Sendable {
     public var process: ProcessRef
 }
 
-/// One row of the session list shown to the user.
+/// Counts and hold state from the same observation, even if a hook arrives
+/// while the menu is being assembled.
+public struct AgentActivitySnapshot: Equatable, Sendable {
+    public var holdState: AgentAggregateHoldState
+    public var summary: String
+    public var protectableProcessCount: Int
+}
+
+/// One active session or one otherwise idle agent process.
 public struct SessionSummaryRow: Equatable, Sendable {
     public var agent: AgentKind
     public var pid: Int32?
@@ -129,7 +137,7 @@ public final class AgentMonitor: AppLifecycleComponent {
         }
     }
 
-    /// When a hook last delivered an event for `agent`, if ever in this run.
+    /// The most recent hook evidence in this run. Codex requires a work event.
     public func lastEventAt(for agent: AgentKind) -> Date? {
         queue.sync {
             engine.lastEventAtByAgent[agent]
@@ -207,9 +215,7 @@ public final class AgentMonitor: AppLifecycleComponent {
 
     /// Agent processes that are running but not currently keeping the Mac awake.
     public var protectableDetectedSessionCount: Int {
-        queue.sync {
-            protectableProcessesOnQueue(at: now()).count
-        }
+        activitySnapshot().protectableProcessCount
     }
 
     /// Holds the Mac awake for as long as each visible agent process stays open.
@@ -218,7 +224,7 @@ public final class AgentMonitor: AppLifecycleComponent {
         queue.sync {
             pollOnQueue()
             var count = 0
-            for candidate in protectableProcessesOnQueue(at: now)
+            for candidate in activityOnQueue(at: now).protectable
             where engine.holdWhileOpen(agent: candidate.agent, process: candidate.process, at: now) {
                 count += 1
             }
@@ -292,11 +298,12 @@ public final class AgentMonitor: AppLifecycleComponent {
         guard settings.agents.contains(where: { $0.id == event.agent.rawValue && $0.isEnabled }) else {
             return
         }
+        let agent = event.agent
+        let previous = engine.lastEventAtByAgent[agent]
         engine.apply(event, at: timestamp)
-        if let onEventDelivered {
-            let agent = event.agent
+        if let onEventDelivered, let delivered = engine.lastEventAtByAgent[agent], delivered != previous {
             DispatchQueue.global(qos: .utility).async {
-                onEventDelivered(agent, timestamp)
+                onEventDelivered(agent, delivered)
             }
         }
     }
@@ -332,40 +339,31 @@ public final class AgentMonitor: AppLifecycleComponent {
         }
     }
 
-    private func protectableProcessesOnQueue(at timestamp: Date) -> [DetectedAgentProcess] {
-        var candidates: [DetectedAgentProcess] = []
-        var seen = Set<Int32>()
-
-        for session in engine.sessions {
-            guard let process = session.process, seen.insert(process.pid).inserted else {
-                continue
-            }
-            if !session.holdWhileOpen, !engine.contributesToHold(session, at: timestamp) {
-                candidates.append(DetectedAgentProcess(agent: session.agent, process: process))
-            }
-        }
-
-        for process in detected where seen.insert(process.process.pid).inserted {
-            candidates.append(process)
-        }
-        return candidates
-    }
-
     // MARK: - Text for the menu, Settings and CLI
 
     public func summaryRows() -> [SessionSummaryRow] {
         queue.sync {
-            rowsOnQueue(at: now())
+            activityOnQueue(at: now()).rows
         }
     }
 
-    private func rowsOnQueue(at timestamp: Date) -> [SessionSummaryRow] {
-        var rows: [SessionSummaryRow] = []
-        var seen = Set<Int32>()
+    /// The engine retains finished turns to reject late events. Only open work
+    /// gets a row per conversation. Otherwise show one row per live process.
+    private func activityOnQueue(at timestamp: Date) -> (rows: [SessionSummaryRow], protectable: [DetectedAgentProcess]) {
+        let open = engine.sessions.filter(\.hasOpenWork)
+        let openPIDs = Set(open.compactMap { $0.process?.pid })
+        var idle: [Int32: SessionLease] = [:]
+        for session in engine.sessions where !session.hasOpenWork {
+            guard let pid = session.process?.pid, !openPIDs.contains(pid) else { continue }
+            if let previous = idle[pid], previous.lastEventAt >= session.lastEventAt { continue }
+            idle[pid] = session
+        }
 
-        for session in engine.sessions {
-            if let pid = session.process?.pid {
-                seen.insert(pid)
+        var rows: [SessionSummaryRow] = []
+        var processes: [Int32: DetectedAgentProcess] = [:]
+        for session in open + idle.values {
+            if let process = session.process {
+                processes[process.pid] = DetectedAgentProcess(agent: session.agent, process: process)
             }
             rows.append(
                 SessionSummaryRow(
@@ -381,7 +379,8 @@ public final class AgentMonitor: AppLifecycleComponent {
             )
         }
 
-        for process in detected where seen.insert(process.process.pid).inserted {
+        for process in detected where processes[process.process.pid] == nil {
+            processes[process.process.pid] = process
             rows.append(
                 SessionSummaryRow(
                     agent: process.agent,
@@ -393,36 +392,59 @@ public final class AgentMonitor: AppLifecycleComponent {
             )
         }
 
-        return rows.sorted { lhs, rhs in
+        // A single held conversation covers the process, regardless of the
+        // order in which its other conversations were first observed.
+        for row in rows where row.isHolding {
+            if let pid = row.pid { processes[pid] = nil }
+        }
+        rows.sort { lhs, rhs in
             if lhs.agent.displayName == rhs.agent.displayName {
                 return lhs.since < rhs.since
             }
             return lhs.agent.displayName < rhs.agent.displayName
         }
+        return (rows, Array(processes.values))
+    }
+
+    public func activitySnapshot() -> AgentActivitySnapshot {
+        queue.sync {
+            let timestamp = now()
+            let activity = activityOnQueue(at: timestamp)
+            return AgentActivitySnapshot(
+                holdState: engine.aggregateHoldState(at: timestamp),
+                summary: summary(for: activity.rows, availableProcesses: activity.protectable.count),
+                protectableProcessCount: activity.protectable.count
+            )
+        }
     }
 
     public func sessionSummaryMessage() -> String {
-        let rows = summaryRows()
-        guard !rows.isEmpty else {
-            return "No sessions running"
-        }
+        activitySnapshot().summary
+    }
 
-        let held = rows.filter(\.isHolding).count
+    private func summary(for rows: [SessionSummaryRow], availableProcesses: Int) -> String {
+        guard !rows.isEmpty else { return "No agents detected" }
+
+        let manual = rows.filter { $0.activity == .heldWhileOpen }.count
+        let held = rows.filter(\.isHolding).count - manual
         let waiting = rows.filter { $0.activity == .waitingForUser || $0.activity == .waitingReleased }.count
-        let other = rows.count - held
         var parts: [String] = []
         if held > 0 {
             parts.append("\(countLabel(held, singular: "session", plural: "sessions")) kept awake")
         }
-        if other > 0 {
-            parts.append(held == 0
-                ? "\(countLabel(other, singular: "session", plural: "sessions")) open, none working"
-                : "\(other) not working")
+        if manual > 0 {
+            parts.append("\(countLabel(manual, singular: "process", plural: "processes")) kept awake while open")
+        }
+        if availableProcesses > 0 {
+            let label = held + manual > 0 ? "other process" : "agent process"
+            parts.append("\(countLabel(availableProcesses, singular: label, plural: label + "es")) open")
         }
         if waiting > 0 {
             parts.append("\(waiting) waiting on you")
+        } else if held == 0 && manual == 0 {
+            parts.append("No work detected")
         }
-        return parts.joined(separator: "; ")
+        return parts.joined(separator: " · ")
     }
 
     public func sessionListMessage() -> String {

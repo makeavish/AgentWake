@@ -121,8 +121,8 @@ public enum MenuBarModel {
             let count = protectableDetectedSessionCount
             items.append(
                 MenuBarItem(
-                    title: count == 1 ? "Keep Awake While This Session Is Open" : "Keep Awake While \(count) Sessions Are Open",
-                    detail: "For when you want the Mac awake even though no agent is working right now.",
+                    title: count == 1 ? "Keep Awake While This Process Is Open" : "Keep Awake While \(count) Processes Are Open",
+                    detail: "Keeps the Mac awake until these agent processes quit, even between turns.",
                     isEnabled: true,
                     kind: .protectDetectedSessions
                 )
@@ -197,8 +197,10 @@ public enum MenuBarModel {
         if !integrationNotes.isEmpty {
             items.append(separatorItem())
             items += integrationNotes.map { snapshot in
-                MenuBarItem(
-                    title: "\(snapshot.displayName): \(snapshot.status == .installed ? "waiting for first event" : snapshot.status.displayTitle)",
+                let waiting = snapshot.agentID == AgentKind.codexCLI.rawValue
+                    ? "Waiting for work · Check /hooks" : "waiting for first event"
+                return MenuBarItem(
+                    title: "\(snapshot.displayName): \(snapshot.status == .installed ? waiting : snapshot.status.displayTitle)",
                     detail: snapshot.summary,
                     isEnabled: false,
                     kind: .integrationStatus(snapshot.agentID)

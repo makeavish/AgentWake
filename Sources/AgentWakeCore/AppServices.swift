@@ -183,9 +183,9 @@ public final class AgentWakeServices: @unchecked Sendable {
                 let count = agentMonitor.protectDetectedSessions(at: receivedAt)
                 assertionManager.reconcile()
                 if count == 0 {
-                    return "No open agent sessions to keep awake"
+                    return "No additional agent processes to keep awake"
                 }
-                return "Keeping the Mac awake while \(count) agent session\(count == 1 ? " stays" : "s stay") open"
+                return "Keeping the Mac awake while \(count) agent process\(count == 1 ? " stays" : "es stay") open"
             }, uninstallHandler: { removeHelper, removeIntegrations, removeSettings, receivedAt in
                 try uninstall(removeHelper, removeIntegrations, removeSettings, receivedAt).joined(separator: "; ")
             }, doctorProvider: {

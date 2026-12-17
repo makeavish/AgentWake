@@ -38,14 +38,24 @@ promises to the agents and to the user's files:
 - Installing into `settings.json` keeps the user's keys, order and numbers, is
   idempotent, and is undone exactly by removal.
 - Installing into Codex `hooks.json` produces a stable command.
+- A saved Codex delivery and legacy completion notifications leave the
+  integration waiting until a work event arrives.
+- Five finished conversations and three open processes yield three idle rows.
+  Two active conversations in one process hold independently. A manual
+  process hold survives the end of either conversation.
 - Removing the pre-0.4 block from `config.toml` restores the previous `notify`,
   never defines it twice, and leaves the rest of the file byte for byte.
 - Writes follow symlinks, keep permissions, and keep three backups.
 
 ## What the tests cannot show
 
-These need a real Mac and, for some, an administrator password. None has been
-run against this version:
+These need a real Mac and, for some, an administrator password.
+
+For 0.4.2, Codex CLI 0.178.0 running under T3 Code delivered live tool events
+after approval. A separate run with isolated app data exercised the packaged
+adapter with two overlapping turns, a legacy notification and a relaunch.
+
+Other checks still require a hardware test.
 
 - Installing, updating and removing the helper through the administrator prompt.
 - The helper daemon under launchd: startup recovery, SIGTERM, and the socket's
@@ -53,7 +63,6 @@ run against this version:
 - Whether clearing `pmset disablesleep` with the lid already shut puts the Mac
   to sleep without further action.
 - Lid-closed behaviour across sleep, wake and reboot.
-- Codex running the hooks after they are approved with `/hooks`.
 - The temperature cutoff on a Mac whose sensor units verify.
 
 The sections below describe the shell harnesses under `scripts/`, written before v0.4. They are kept for reference and are not part of CI.
