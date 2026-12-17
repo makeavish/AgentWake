@@ -30,7 +30,17 @@ Two conversations in one process count separately. **Keep Awake For** also lets 
 
 For one working agent the menu names the agent directly, for example **Awake for Codex**. With several tasks open, each gets its own row. Open **Show Activity** for current work or **Show Last Run** for recent endings since launch. The last 20 endings are kept in memory. See [how the engine handles quiet or abandoned turns](architecture.md).
 
+Hover over a menu command for a short explanation. In **Last run**, choose **Show Activity** to return to live tasks.
+
+### Tell conversations apart
+
+Enable **Settings → General → Show task previews** to see the start of your latest message under each active conversation. The menu shows one line. **Show Activity** has room for the full excerpt, up to 60 characters from the first nonempty line. People viewing a shared screen can see it too.
+
+Previews start with your next message in a connected agent. AgentWake never reads transcripts to fill in a missing message. If the agent only reports tool activity or a running process, you’ll still see its status.
+
 ## Closed-Lid Mode
+
+**Step Away…** opens a check of your lid settings. Opening it leaves your sleep mode unchanged. If automatic mode is already on, you can end it or pause AgentWake directly from the menu. Pausing leaves your agent processes running.
 
 <p align="center">
   <img src="assets/step-away.png" width="460" alt="Step Away offers a plugged-in, 90-minute request for two example agent sessions. The lid must stay open until a check succeeds." />
@@ -63,8 +73,9 @@ Ordinary use with the lid open needs no helper. The optional helper runs as a ro
 
 ## Local data
 
-AgentWake sends no telemetry. A hook receives the agent’s full event. Its adapter discards the prompt, tool input and output, model name and transcript path before writing a reduced event locally.
+AgentWake sends no telemetry. A hook receives the agent’s full event. Saved events omit the prompt, tool input and output, model name and transcript path.
 
+- Task previews are optional and off by default. They pass straight to the running app in memory and disappear when the turn ends, you turn previews off or you quit. They stay out of Last Run, notifications, logs, CLI output and support reports. Importing settings preserves this Mac’s choice.
 - Events can include the agent, host, event type and time, session, turn, subagent, tool and process identifiers, ancestor process start times, task counts and a salted working-directory hash.
 - `~/Library/Application Support/AgentWake/` holds preferences, connection paths and timestamps, a local salt, a bounded audit log, runtime state and pending events. Hooks can queue events while AgentWake is closed. On launch it ignores events older than six hours. The adapter stops writing at 2,000 pending files.
 - Hook configuration backups can contain the rest of your agent settings. Treat them as private. A local log may include paths and errors.

@@ -19,6 +19,7 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
         case hasCompletedOnboarding
         case setup
         case notifyWhenWaiting
+        case showTaskPreviews
     }
 
     public var schemaVersion: Int
@@ -34,6 +35,7 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
     public var hasCompletedOnboarding: Bool
     public var setup: SetupProgress?
     public var notifyWhenWaiting = false
+    public var showTaskPreviews = false
 
     public init(
         schemaVersion: Int = AgentWakeSettings.currentSchemaVersion,
@@ -77,6 +79,7 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
         // safety limits or other preferences when opening an older build.
         setup = try? container.decodeIfPresent(SetupProgress.self, forKey: .setup)
         notifyWhenWaiting = try container.decodeIfPresent(Bool.self, forKey: .notifyWhenWaiting) ?? false
+        showTaskPreviews = (try? container.decode(Bool.self, forKey: .showTaskPreviews)) ?? false
         hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
     }
 
@@ -94,6 +97,7 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
         try container.encode(helperOwnership, forKey: .helperOwnership)
         try container.encodeIfPresent(setup, forKey: .setup)
         try container.encode(notifyWhenWaiting, forKey: .notifyWhenWaiting)
+        try container.encode(showTaskPreviews, forKey: .showTaskPreviews)
         try container.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
     }
 }
@@ -316,6 +320,7 @@ public struct SettingsExport: Codable, Equatable, Sendable {
         )
         result.setup = settings.setup
         result.notifyWhenWaiting = settings.notifyWhenWaiting
+        result.showTaskPreviews = settings.showTaskPreviews
         return result
     }
 }

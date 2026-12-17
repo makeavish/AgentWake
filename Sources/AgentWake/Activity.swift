@@ -23,6 +23,10 @@ struct SessionRow: View {
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 4) {
+                    if let preview = session.taskPreview {
+                        Text(verbatim: preview).foregroundStyle(Color.ink)
+                            .privacySensitive().padding(.bottom, 3)
+                    }
                     if let start = row.turnStartedAt {
                         Text("Turn started \(WakeTime.time(start, relativeTo: now)).")
                     }
@@ -81,14 +85,25 @@ struct Activity: View {
             }
             HStack {
                 if state.activity.recent.isEmpty {
-                    Button("Agent Settings…") { model.route(.settings(.agents)) }.buttonStyle(QuietButton())
+                    Button { model.route(.settings(.agents)) } label: {
+                        Label("Agent Settings…", systemImage: "gearshape")
+                    }
+                    .help("Connect an agent or check whether its hooks are working.")
                 } else {
-                    Button(model.lastRun ? "Current Activity" : "Show Last Run") { model.lastRun.toggle() }
-                        .buttonStyle(QuietButton())
+                    Button { model.lastRun.toggle() } label: {
+                        if model.lastRun {
+                            Label("Show Activity", systemImage: "chevron.backward")
+                        } else {
+                            Label("Show Last Run", systemImage: "clock.arrow.circlepath")
+                        }
+                    }
+                    .help(state.help(for: model.lastRun ? .activity : .lastRun))
                 }
                 Spacer()
-                Button("Step Away…") { model.route(.stepAway) }.buttonStyle(SteelKey(secondary: true))
+                Button("Step Away…") { model.route(.stepAway) }
+                    .help(state.help(for: .stepAway))
             }
+            .buttonStyle(.bordered).controlSize(.large)
         }
         .padding(.horizontal, 22).padding(.top, 47).padding(.bottom, 20)
         .foregroundStyle(Color.ink).background(Color.panel).ignoresSafeArea()

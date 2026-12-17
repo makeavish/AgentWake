@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- See the start of your latest message under each active conversation in the menu and Activity. Enable **Show task previews** in General settings. Previews stay in memory and are off by default.
+- Hover over menu commands for help. Step Away explains the choices available in your current mode.
+- Switch between Activity and Last Run with standard Mac buttons. Opening the window with the mouse leaves the buttons unselected.
+
 ## v0.5.1 - 2026-12-17
 
 - Fix a Swift 6.3.3 compiler crash when building the Open at login switch

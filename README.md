@@ -33,7 +33,7 @@ Your display can turn off while your agent keeps going.</p>
 Ask Claude Code to run your test suite, start a refactor in Codex, and leave the lid open.
 AgentWake keeps your Mac awake until **both** tasks finish. You can leave the terminals open.
 
-- **Follow each conversation.** Two tasks sharing a process can finish independently. Open the moon in the menu bar to see what’s still running.
+- **Tell your tasks apart.** Open the moon in the menu bar to see which conversations are still running. Turn on **Settings → General → Show task previews** to see the beginning of your latest message under each task.
 - **Catch a question.** When an agent asks for input, AgentWake gives you 15 minutes to respond. Enable local notifications in Settings to see when an agent needs you.
 - **Use a timer instead.** Choose **Keep Awake For** without connecting either agent.
 - **Take your Mac with you.** Use **Step Away** to pause AgentWake, end its timers and check the lid setting. Your agents keep running until macOS sleeps or they finish.
@@ -64,7 +64,9 @@ Wait for **Lid sleep is off** and a fresh check time before closing the lid. The
 
 ## Privacy
 
-The app and its hooks run locally. The adapter receives the full hook payload, discards prompts, tool input and output, and saves a small event with identifiers and timing. The recent activity list clears when you quit. Local settings, logs, backups and pending events have separate lifetimes.
+The app and its hooks run locally. The adapter receives the full event and saves only identifiers, timing and activity metadata. It leaves out prompts and tool input and output. Recent activity clears when you quit.
+
+**Task previews are off by default.** When enabled, the menu and Activity can show up to 60 characters of your latest message while a turn is open. Anyone viewing your screen can see them. AgentWake keeps previews in memory and drops them when the turn ends, you turn previews off or you quit.
 
 [What’s stored on your Mac](docs/user-guide.md#local-data) · [Helper permissions](docs/user-guide.md#helper-permissions) · [Uninstall](docs/user-guide.md#uninstall)
 

@@ -36,6 +36,7 @@ struct LidPreferences: View {
                 }
                 Spacer()
                 Button("Step Away…") { model.route(.stepAway) }
+                    .help(snapshot.help(for: .stepAway))
             }
             Surface {
                 SettingRow("Automatic mode", automaticDescription) {

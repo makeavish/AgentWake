@@ -47,6 +47,10 @@ public struct AgentWakePaths: Equatable, Sendable {
         runtimeDirectory.appendingPathComponent("agentwake.sock", isDirectory: false)
     }
 
+    var taskPreviewPipeURL: URL {
+        runtimeDirectory.appendingPathComponent("task-previews")
+    }
+
     public var hookTokenURL: URL {
         runtimeDirectory.appendingPathComponent("hook-token", isDirectory: false)
     }

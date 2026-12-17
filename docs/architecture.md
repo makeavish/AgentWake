@@ -124,7 +124,7 @@ A hook must never slow down or fail the agent. The adapter therefore opens no
 connection and waits for no reply:
 
 1. Read the payload from stdin.
-2. Keep the identifiers; discard everything else.
+2. Reduce the event to identifiers, timing and activity metadata.
 3. Write one file into `~/Library/Application Support/AgentWake/events/` with a
    temporary name, then rename it into place.
 4. Exit 0 with no output.
@@ -134,6 +134,12 @@ that. The app watches the directory and also drains it every two seconds.
 Events written while the app is not running are read at the next launch; events
 older than six hours are ignored. If nobody is reading, the adapter stops
 writing after 2,000 pending files.
+
+### Optional task previews
+
+The saved event schema contains no message text. With **Show task previews** enabled, the running app opens a private FIFO in its runtime directory. The adapter checks the saved opt-in and agent permissions independently. Only a top-level `UserPromptSubmit` with a conversation ID can supply a preview. The adapter takes up to 60 characters of the first nonempty line and sends one nonblocking, atomic write before publishing the event file. A missing reader or a full pipe drops the excerpt without dropping the event.
+
+The filename ties each excerpt to one delivery, even for conversations on the same process. The monitor briefly buffers unmatched frames to allow concurrent file renames. The lease engine keeps a matched preview only on its open turn. Only the live UI asks for previews. Ending the turn, disabling previews or stopping the monitor clears them. Previews play no role in wake decisions or verification.
 
 The CLI still uses a Unix socket to reach the app. That socket serves each
 client on its own worker with a deadline and ignores SIGPIPE.

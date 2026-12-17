@@ -62,7 +62,7 @@ final class WakeModel: ObservableObject {
 
     private static func read(_ services: AgentWakeServices) -> MenuBarModel {
         MenuBarModel(
-            activity: services.agentMonitor.activitySnapshot(),
+            activity: services.agentMonitor.activitySnapshot(includingTaskPreviews: true),
             lid: services.closedLidModeController.observation,
             settings: services.settingsStore.settings,
             assertions: services.assertionManager.snapshot,
@@ -397,6 +397,13 @@ extension WakeModel {
     func startDesk(until deadline: Date, sessions: Set<UUID>) {
         perform("start a desk session", lid: true) { services in
             try services.beginDeskSession(until: deadline, sessions: sessions)
+        }
+    }
+
+    func setTaskPreviews(_ enabled: Bool) {
+        save {
+            try services.settingsStore.update { $0.showTaskPreviews = enabled }
+            services.agentMonitor.refreshTaskPreviews()
         }
     }
 

@@ -51,7 +51,7 @@ struct ConnectionPage: View {
                 .padding(.trailing, 3).padding(.bottom, 5)
             }
             if !verifying {
-                Text("Hooks receive the full event, including prompts. AgentWake discards prompts, tool input and output before saving activity on this Mac.")
+                Text("Hooks receive the full event. AgentWake never saves prompts or tool input and output. Optional task previews stay in memory.")
                     .font(.system(size: 12)).foregroundStyle(Color.subtext)
                     .fixedSize(horizontal: false, vertical: true)
             }

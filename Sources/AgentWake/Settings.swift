@@ -132,6 +132,14 @@ struct Preferences: View {
                     )).labelsHidden().toggleStyle(.switch).disabled(model.isolated)
                 }
                 Divider()
+                SettingRow("Show task previews",
+                           "Show up to 60 characters of your latest message in the menu and Activity. Visible during screen sharing.") {
+                    Toggle("Show task previews", isOn: Binding(
+                        get: { model.snapshot.settings.showTaskPreviews }, set: model.setTaskPreviews
+                    )).labelsHidden().toggleStyle(.switch)
+                        .help("Starts with your next message. Previews disappear when the turn ends or you turn this off.")
+                }
+                Divider()
                 SettingRow("Menu bar icon", "Highlight the moon in the menu bar.") {
                     Button("Show Icon") { model.route(.showMoon) }
                 }

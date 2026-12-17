@@ -111,6 +111,10 @@ public struct TurnLease: Equatable, Sendable {
     /// Tools whose finish was read before their start. Start and finish hooks
     /// of a quick tool run at the same time and can land in either order.
     var toolsFinishedFirst: [String] = []
+    // Lives exactly as long as the corresponding open turn. No wake decision
+    // or event deduplication depends on its presence.
+    var taskPreview: TaskPreview?
+    var lastSubmissionAt: Date?
 
     public var toolOutstandingSince: Date? {
         outstandingTools.values.min()
@@ -201,6 +205,18 @@ public final class LeaseEngine {
     // MARK: - Events
 
     public func apply(_ event: HookAdapterEvent, at now: Date) {
+        apply(event, at: now, preview: nil)
+    }
+
+    func clearTaskPreviews() {
+        for index in sessions.indices {
+            for key in sessions[index].turns.keys {
+                sessions[index].turns[key]?.taskPreview = nil
+            }
+        }
+    }
+
+    func apply(_ event: HookAdapterEvent, at now: Date, preview: TaskPreview?) {
         guard event.schemaVersion == 1 || event.schemaVersion == 2 else {
             return
         }
@@ -224,7 +240,12 @@ public final class LeaseEngine {
         case .turnStarted, .agentResumed:
             let index = ensureSession(agent: event.agent, sessionID: sessionID, at: now)
             noteEvent(event, at: index, now: now)
-            openOrRefreshTurn(turnID, at: index, now: now, activityAt: eventTime, canOpen: true, isExplicitStart: true)
+            let key = openOrRefreshTurn(turnID, at: index, now: now, activityAt: eventTime, canOpen: true, isExplicitStart: true)
+            if event.event == .turnStarted, let key,
+               eventTime >= (sessions[index].turns[key]?.lastSubmissionAt ?? .distantPast) {
+                sessions[index].turns[key]?.taskPreview = preview
+                sessions[index].turns[key]?.lastSubmissionAt = eventTime
+            }
 
         case .toolStarted, .toolFinishedContinuing, .toolFailedContinuing, .activity:
             let index = ensureSession(agent: event.agent, sessionID: sessionID, at: now)

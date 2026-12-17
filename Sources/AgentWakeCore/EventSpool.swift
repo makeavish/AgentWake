@@ -12,13 +12,16 @@ public struct EventSpool: Sendable {
     public static let maxEventBytes = 16 * 1024
 
     public let directory: URL
+    let paths: AgentWakePaths?
 
     public init(directory: URL) {
         self.directory = directory
+        paths = nil
     }
 
     public init(paths: AgentWakePaths = .defaultPaths()) {
-        self.init(directory: paths.eventSpoolDirectory)
+        self.paths = paths
+        directory = paths.eventSpoolDirectory
     }
 
     public func prepare() throws {
@@ -28,6 +31,10 @@ public struct EventSpool: Sendable {
 
     /// Writes one event. Throws rather than blocking; callers ignore the error.
     public func write(_ event: HookAdapterEvent) throws {
+        try write(event, beforePublish: { _ in })
+    }
+
+    func write(_ event: HookAdapterEvent, beforePublish: (String) -> Void) throws {
         try prepare()
         if let pending = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
            pending.count >= Self.maxPendingEvents {
@@ -41,6 +48,7 @@ public struct EventSpool: Sendable {
         let temporary = directory.appendingPathComponent(".tmp-\(unique)")
         let final = directory.appendingPathComponent(String(format: "%020llu-%@.json", millis, unique))
         try data.write(to: temporary, options: [])
+        beforePublish(final.lastPathComponent)
         guard rename(temporary.path, final.path) == 0 else {
             try? FileManager.default.removeItem(at: temporary)
             throw CocoaError(.fileWriteUnknown)
@@ -49,12 +57,18 @@ public struct EventSpool: Sendable {
 
     /// Returns pending events in arrival order and removes them.
     public func drain() -> [HookAdapterEvent] {
+        drainNamed().map(\.event)
+    }
+
+    /// The filename identifies one delivery, even across concurrent hooks
+    /// whose agent-supplied session, turn, or event IDs are missing or reused.
+    func drainNamed() -> [(name: String, event: HookAdapterEvent)] {
         let fileManager = FileManager.default
         guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else {
             return []
         }
 
-        var events: [HookAdapterEvent] = []
+        var events: [(String, HookAdapterEvent)] = []
         let decoder = JSONDecoder()
         for name in names.sorted() {
             let url = directory.appendingPathComponent(name)
@@ -81,7 +95,7 @@ public struct EventSpool: Sendable {
                   let event = try? decoder.decode(HookAdapterEvent.self, from: data) else {
                 continue
             }
-            events.append(event)
+            events.append((name, event))
         }
         return events
     }

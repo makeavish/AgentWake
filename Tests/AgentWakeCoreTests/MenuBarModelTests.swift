@@ -34,6 +34,39 @@ struct MenuBarModelTests {
         #expect(!menu.status.accessibilityLabel.isEmpty)
     }
 
+    @Test func stepAwayHelpDescribesAvailableChoicesAndPrioritizesRecovery() {
+        var menu = model()
+        #expect(menu.help(for: .stepAway).contains("travel"))
+        #expect(verified().help(for: .stepAway).contains("desk session"))
+        menu.lid.automatic = true
+        #expect(menu.help(for: .stepAway).contains("automatic mode"))
+        #expect(menu.help(for: .pause).contains("keep running"))
+        menu.lid.automatic = false
+        menu.activity.holdState.isPaused = true
+        #expect(menu.help(for: .stepAway).contains("back on"))
+        menu.lid.restoring = true
+        #expect(menu.help(for: .stepAway).contains("Keep the lid open"))
+        #expect(menu.help(for: .endMode).contains("again"))
+        for entry in menu.controls + menu.footer {
+            #expect(!menu.help(for: entry.action).isEmpty)
+        }
+    }
+
+    @Test func previewsStayInLiveRowsAndOutOfStatusAnnouncementsAndReports() throws {
+        var menu = model(working: true)
+        let key = try #require(menu.hold.heldSessionIDs.first)
+        let message = "Preview canary"
+        menu.activity.rows = [.init(agent: .codexCLI, activity: .working, isHolding: true, since: now, localID: key)]
+        menu.activity.taskPreviews[key] = message
+        #expect(menu.sessions.first?.taskPreview == nil)
+        menu.settings.showTaskPreviews = true
+        #expect(menu.sessions.first?.taskPreview == message)
+        #expect(!menu.menuHeader.status.accessibilityLabel.contains(message))
+        #expect(!menu.redactedReport(temperature: .unavailable).contains(message))
+        menu.activity.rows.append(.init(agent: .codexCLI, activity: .working, isHolding: true, since: now, localID: UUID()))
+        #expect(menu.menuHeader.rows.map(\.taskPreview) == [message, nil])
+    }
+
     @Test func activeRequiresAnActualAssertionAndNeverMeansLidSleepOff() {
         var menu = model(working: true)
         #expect(menu.status.signal == .open)

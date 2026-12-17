@@ -23,6 +23,7 @@ public struct SessionLine: Equatable, Sendable {
     public let name: String
     public let detail: String
     public let row: SessionSummaryRow
+    public let taskPreview: String?
 
     public var needsInput: Bool { row.waitingSince != nil }
 }
@@ -153,7 +154,8 @@ public struct MenuBarModel: Equatable, Sendable {
                 default: detail = "Idle"
                 }
             }
-            return SessionLine(name: name, detail: detail, row: row)
+            let preview = settings.showTaskPreviews ? row.localID.flatMap { activity.taskPreviews[$0] } : nil
+            return SessionLine(name: name, detail: detail, row: row, taskPreview: preview)
         }
     }
 
@@ -252,6 +254,46 @@ public struct MenuBarModel: Equatable, Sendable {
 
     public var pauseNote: String? {
         lid.automatic ? "Automatic mode stays off after you resume" : nil
+    }
+
+    public func help(for action: MenuAction) -> String {
+        switch action {
+        case .stepAway:
+            if changingLid { return "Check progress before closing the lid." }
+            if lid.restoring { return "Keep the lid open and check why lid sleep hasn’t been restored." }
+            if paused { return "Check whether lid sleep is back on before you take your Mac with you." }
+            if lid.automatic { return "Check lid sleep, turn off automatic mode, or pause AgentWake before you go." }
+            if lid.deskDeadline != nil { return "Review or end your desk session before taking your Mac with you." }
+            return "Set up closed-lid work at your desk or pause AgentWake for travel."
+        case .endMode:
+            return lid.restoring
+                ? "Try to restore lid sleep again. Keep the lid open until the check succeeds."
+                : "Restore lid sleep. AgentWake can still keep your Mac awake with the lid open."
+        case .timers:
+            return "Keep your Mac awake with the lid open, even when agents are idle."
+        case .stopTimer:
+            return "End the manual timer. Active agents can still keep your Mac awake."
+        case .pause:
+            return lid.automatic
+                ? "Stop timers and turn off automatic mode. Your agents keep running."
+                : "Release wake requests and stop timers. Your agents keep running."
+        case .resume:
+            return "Resume keeping your Mac awake for agent work. Automatic mode stays off."
+        case .activity:
+            return "See which agents are working or waiting for your input."
+        case .lastRun:
+            return "See when recent tasks ended and why."
+        case .finishSample:
+            return "End the one-minute sample and release its wake request."
+        case .finishSetup:
+            return "Continue setting up AgentWake where you left off."
+        case .repair(let agent):
+            return "Review the connection to \(agent.displayName) and check its hook settings."
+        case .settings:
+            return "Manage agent connections, notifications, and lid settings."
+        case .quit:
+            return "Release AgentWake’s wake requests and quit. Your agents keep running."
+        }
     }
 
     public var controls: [MenuEntry] {

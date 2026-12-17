@@ -25,6 +25,10 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         guard let header, header.frame.width > 0, header.frame.height > 0,
               header.autoresizingMask.contains(.width),
               statusItem.button?.image?.isTemplate == true else { return false }
+        let commands = menu.items + menu.items.flatMap { $0.submenu?.items ?? [] }
+        guard commands.filter({ $0.representedObject is MenuAction }).allSatisfy({
+            $0.toolTip?.isEmpty == false && $0.accessibilityHelp() == $0.toolTip
+        }) else { return false }
         return [MenuAction.stepAway, .settings, .quit].allSatisfy { expected in
             menu.items.contains { ($0.representedObject as? MenuAction) == expected && $0.isEnabled }
         }
@@ -143,7 +147,15 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         if menu.items.isEmpty { menuNeedsUpdate(menu) }
         tracking = true
     }
-    func menuDidClose(_ menu: NSMenu) { tracking = false }
+    func menuDidClose(_ menu: NSMenu) {
+        tracking = false
+        // A closed NSMenu keeps its hosting view alive between openings.
+        if let header, !header.rootView.snapshot.activity.taskPreviews.isEmpty {
+            var state = model.snapshot
+            state.activity.taskPreviews = [:]
+            header.rootView = MenuHeader(snapshot: state)
+        }
+    }
 
     private func populate(_ menu: NSMenu, with state: MenuBarModel) {
         menu.removeAllItems()
@@ -159,9 +171,9 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         info.isEnabled = false
         menu.addItem(info)
         menu.addItem(.separator())
-        for entry in state.controls { menu.addItem(item(entry)) }
+        for entry in state.controls { menu.addItem(item(entry, in: state)) }
         menu.addItem(.separator())
-        for entry in state.footer { menu.addItem(item(entry)) }
+        for entry in state.footer { menu.addItem(item(entry, in: state)) }
     }
 
     private func refreshOpenMenu(_ state: MenuBarModel) {
@@ -183,20 +195,22 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
             let updated = entries.first { $0.action == action }
             item.isEnabled = updated?.enabled == true
             if let updated, item.title != updated.title { item.title = updated.title }
+            item.setHelp(updated.map { state.help(for: $0.action) })
         }
     }
 
-    private func item(_ entry: MenuEntry) -> NSMenuItem {
+    private func item(_ entry: MenuEntry, in state: MenuBarModel) -> NSMenuItem {
         let shortcut = entry.action == .settings ? "," : entry.action == .quit ? "q" : ""
         let item = NSMenuItem(title: entry.title, action: #selector(performMenuAction(_:)), keyEquivalent: shortcut)
         item.representedObject = entry.action
         item.target = self
         item.isEnabled = entry.enabled
+        item.setHelp(state.help(for: entry.action))
         if entry.action == .timers || entry.action == .pause {
             let pause = entry.action == .pause
             let submenu = NSMenu(title: entry.title)
             submenu.autoenablesItems = false
-            if pause, let explanation = model.snapshot.pauseNote {
+            if pause, let explanation = state.pauseNote {
                 let note = NSMenuItem(title: explanation, action: nil, keyEquivalent: "")
                 note.isEnabled = false
                 submenu.addItem(note)
@@ -207,6 +221,15 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
                 item.target = self
                 item.tag = tag
                 item.representedObject = entry.action
+                if pause {
+                    item.setHelp(tag == 0
+                        ? "Pause wake requests until you resume. Your agents keep running."
+                        : "Resume with the lid open when the pause ends. Automatic mode stays off.")
+                } else {
+                    item.setHelp(tag == -2
+                        ? "Keep your Mac awake with the lid open until these agents quit."
+                        : state.help(for: .timers))
+                }
                 submenu.addItem(item)
             }
             if !pause { option("1 Minute", 1) }
@@ -219,7 +242,7 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
                 option("Until I Resume", 0)
             } else {
                 option("Until Stopped", -1)
-                let count = model.snapshot.activity.protectableProcessCount
+                let count = state.activity.protectableProcessCount
                 if count > 0 {
                     submenu.addItem(.separator())
                     option(count == 1 ? "While This Agent Is Open" : "While These \(count) Agents Are Open", -2)
@@ -316,6 +339,9 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
                 }
             }
             activity?.present()
+            // A mouse-opened window starts on the content. Tab still enters
+            // the normal button loop, and keyboard launches keep their focus.
+            if NSApp.currentEvent?.type != .keyDown { activity?.makeFirstResponder(nil) }
         case .showMoon: showHint()
         }
     }
@@ -437,10 +463,27 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
     }
 }
 
+private extension NSMenuItem {
+    func setHelp(_ text: String?) {
+        // Reassigning during live menu updates can restart AppKit’s hover delay.
+        guard toolTip != text else { return }
+        toolTip = text
+        setAccessibilityHelp(text)
+    }
+}
+
 /// A single non-interactive header in a stock NSMenu. Live changes to this
 /// view leave keyboard navigation and tracking in the rest of the menu intact.
 struct MenuHeader: View {
     let snapshot: MenuBarModel
+
+    private func excerpt(_ text: String) -> some View {
+        Text(verbatim: text).lineLimit(1).truncationMode(.tail)
+            .foregroundStyle(.primary.opacity(0.78)).privacySensitive()
+            // Take the width AppKit gives the menu. A long message should
+            // never stretch the menu or take room away from the status.
+            .frame(minWidth: 0, idealWidth: 170, maxWidth: .infinity, alignment: .leading)
+    }
 
     var body: some View {
         let (status, sessions) = snapshot.menuHeader
@@ -450,15 +493,19 @@ struct MenuHeader: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(status.title).font(.system(size: 13, weight: .semibold))
                     Text(status.detail).foregroundStyle(.secondary).font(.system(size: 12)).monospacedDigit()
+                    if sessions.isEmpty, let preview = snapshot.sessions.first?.taskPreview { excerpt(preview) }
                 }
             }.accessibilityElement(children: .combine)
             if !sessions.isEmpty {
                 Divider()
                 ForEach(sessions.prefix(4), id: \.row.localID) { session in
-                    HStack {
-                        Text(session.name).fontWeight(.medium)
-                        Spacer()
-                        Text(session.detail).monospacedDigit().foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(session.name).fontWeight(.medium)
+                            Spacer()
+                            Text(session.detail).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        if let preview = session.taskPreview { excerpt(preview) }
                     }.accessibilityElement(children: .combine)
                 }
                 if sessions.count > 4 { Text("\(sessions.count - 4) more in Activity…").foregroundStyle(.secondary) }

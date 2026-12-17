@@ -14,6 +14,8 @@ public struct AgentActivitySnapshot: Equatable, Sendable {
     public var protectableProcessCount: Int
     public var rows: [SessionSummaryRow] = []
     public var recent: [RunEvent] = []
+    /// Only populated for the live UI, keyed by local conversation, never PID.
+    public var taskPreviews: [UUID: String] = [:]
     /// Codex counts only work signals, never a legacy completion.
     public var lastEventAtByAgent: [AgentKind: Date] = [:]
 }
@@ -92,6 +94,7 @@ public final class AgentMonitor: AppLifecycleComponent {
     private let snapshotProvider: ProcessSnapshotProviding
     private let inspector: ProcessInspecting
     private let spool: EventSpool?
+    private var previewPipe: TaskPreviewPipe?
     private let settingsProvider: () -> AgentWakeSettings
     private let engine: LeaseEngine
     private let tracker: ProcessActivityTracker
@@ -205,6 +208,8 @@ public final class AgentMonitor: AppLifecycleComponent {
             timer?.cancel()
             timer = nil
             spoolWatcher.stop()
+            previewPipe = nil
+            engine.clearTaskPreviews()
             exitWatcher.stop()
             storedScheduledPollInterval = nil
             storedRunState = .stopped
@@ -215,6 +220,21 @@ public final class AgentMonitor: AppLifecycleComponent {
         queue.sync {
             pollOnQueue()
         }
+    }
+
+    public func refreshTaskPreviews() {
+        queue.sync { updatePreviewsOnQueue(settingsProvider()) }
+    }
+
+    private func updatePreviewsOnQueue(_ settings: AgentWakeSettings) {
+        guard storedRunState == .started, settings.showTaskPreviews, let paths = spool?.paths else {
+            if previewPipe != nil {
+                previewPipe = nil
+                engine.clearTaskPreviews()
+            }
+            return
+        }
+        if previewPipe == nil { previewPipe = TaskPreviewPipe(paths: paths) }
     }
 
     // MARK: - Controls
@@ -284,6 +304,7 @@ public final class AgentMonitor: AppLifecycleComponent {
         let timestamp = now()
         storedLastPollAt = timestamp
         let settings = settingsProvider()
+        updatePreviewsOnQueue(settings)
         engine.applyManualOverrides(settings.manualOverrides, at: timestamp)
         if engine.aggregateHoldState(at: timestamp).isPaused {
             engine.releaseProcessHolds(at: timestamp)
@@ -325,16 +346,20 @@ public final class AgentMonitor: AppLifecycleComponent {
             return
         }
         let timestamp = now()
-        for event in spool.drain() {
+        let deliveries = spool.drainNamed()
+        previewPipe?.collect()
+        for (name, event) in deliveries {
+            let preview = previewPipe?.take(name)
             if let occurredAt = event.occurredAt, timestamp.timeIntervalSince(occurredAt) > replayHorizon {
                 continue
             }
-            applyOnQueue(event, at: timestamp, fromHook: true)
+            applyOnQueue(event, at: timestamp, fromHook: true, preview: preview)
         }
         syncWatchersOnQueue(at: timestamp)
     }
 
-    private func applyOnQueue(_ event: HookAdapterEvent, at timestamp: Date, fromHook: Bool = false) {
+    private func applyOnQueue(_ event: HookAdapterEvent, at timestamp: Date, fromHook: Bool = false,
+                              preview: TaskPreview? = nil) {
         let settings = settingsProvider()
         guard settings.agents.contains(where: { $0.id == event.agent.rawValue && $0.isEnabled }),
               settings.integrationSuppressions[event.agent.id]?.doNotAutoInstall != true else {
@@ -349,7 +374,7 @@ public final class AgentMonitor: AppLifecycleComponent {
             }
         }
         let previous = engine.lastEventAtByAgent[agent]
-        engine.apply(event, at: timestamp)
+        engine.apply(event, at: timestamp, preview: settings.showTaskPreviews ? preview : nil)
         if let onEventDelivered, let delivered = engine.lastEventAtByAgent[agent], delivered != previous {
             DispatchQueue.global(qos: .utility).async {
                 onEventDelivered(agent, delivered)
@@ -476,16 +501,23 @@ public final class AgentMonitor: AppLifecycleComponent {
         return (rows, Array(processes.values))
     }
 
-    public func activitySnapshot() -> AgentActivitySnapshot {
+    public func activitySnapshot(includingTaskPreviews: Bool = false) -> AgentActivitySnapshot {
         queue.sync {
             let timestamp = now()
             let activity = activityOnQueue(at: timestamp)
+            var previews: [UUID: String] = [:]
+            if includingTaskPreviews, previewPipe != nil, settingsProvider().showTaskPreviews {
+                for session in engine.sessions where session.turns.count == 1 {
+                    previews[session.id] = session.turns.values.first?.taskPreview?.text
+                }
+            }
             return AgentActivitySnapshot(
                 holdState: engine.aggregateHoldState(at: timestamp),
                 summary: summary(for: activity.rows, availableProcesses: activity.protectable.count),
                 protectableProcessCount: activity.protectable.count,
                 rows: activity.rows,
                 recent: recent.sorted { $0.time > $1.time },
+                taskPreviews: previews,
                 lastEventAtByAgent: engine.lastEventAtByAgent
             )
         }

@@ -35,8 +35,8 @@ public enum HookAdapterEventKind: String, Codable, CaseIterable, Equatable, Send
     }
 }
 
-/// The only data that leaves a hook. Prompts, tool input and output, paths and
-/// model names are dropped before this is built.
+/// The entire persisted event. Optional live previews travel separately and
+/// are never encoded in an event, even when the app is running.
 public struct HookAdapterEvent: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 2
 
@@ -503,16 +503,20 @@ public struct HookAdapterRunResult: Equatable, Sendable {
 /// Runs one hook invocation: reduce the payload to an event and hand it off.
 /// Every failure is swallowed. A hook must never fail or slow down the agent.
 public final class HookAdapterRunner {
-    private let deliver: (HookAdapterEvent) throws -> Void
+    private let deliver: (HookAdapterEvent, Data?) throws -> Void
 
     public init(spool: EventSpool = EventSpool()) {
-        self.deliver = { event in
-            try spool.write(event)
+        self.deliver = { event, input in
+            try spool.write(event) { name in
+                guard event.event == .turnStarted, event.integrationSessionId != nil,
+                      event.subagentID == nil, let paths = spool.paths, let input else { return }
+                TaskPreviewPipe.send(input, for: event.agent, name: name, paths: paths)
+            }
         }
     }
 
     public init(deliver: @escaping (HookAdapterEvent) throws -> Void) {
-        self.deliver = deliver
+        self.deliver = { event, _ in try deliver(event) }
     }
 
     public func runClaudeCodeHook(
@@ -520,7 +524,7 @@ public final class HookAdapterRunner {
         context: HookAdapterContext
     ) -> HookAdapterRunResult {
         if let event = try? HookAdapterMapper.claudeCodeEvent(from: stdin, context: context) {
-            try? deliver(event)
+            try? deliver(event, stdin)
         }
         return HookAdapterRunResult()
     }
@@ -531,7 +535,7 @@ public final class HookAdapterRunner {
         forwardNotifyCommand: [String] = []
     ) -> HookAdapterRunResult {
         if let event = try? HookAdapterMapper.codexNotifyEvent(from: payload, context: context) {
-            try? deliver(event)
+            try? deliver(event, nil)
         }
 
         forwardCodexNotifyIfNeeded(command: forwardNotifyCommand, payload: payload)
@@ -543,7 +547,7 @@ public final class HookAdapterRunner {
         context: HookAdapterContext
     ) -> HookAdapterRunResult {
         if let event = try? HookAdapterMapper.codexHookEvent(from: stdin, context: context) {
-            try? deliver(event)
+            try? deliver(event, stdin)
         }
         return HookAdapterRunResult()
     }
