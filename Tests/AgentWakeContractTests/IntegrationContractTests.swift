@@ -123,6 +123,31 @@ struct IntegrationContractTests {
         #expect(try kind("PreCompact") == nil)
     }
 
+    @Test func codexModelHooksRetainTheirMeaningAcrossTheSpool() throws {
+        let engine = LeaseEngine()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func send(_ name: String, at offset: TimeInterval) throws {
+            var event = try #require(try HookAdapterMapper.codexHookEvent(
+                from: Data(#"{"hook_event_name":"\#(name)","session_id":"s","turn_id":"t"}"#.utf8),
+                context: codexContext()
+            ))
+            event.occurredAt = start.addingTimeInterval(offset)
+            let data = try JSONEncoder().encode(event)
+            let decoded = try JSONDecoder().decode(HookAdapterEvent.self, from: data)
+            #expect((decoded.isModelResponse == true) == (name == "PostModelRequest"))
+            engine.apply(decoded, at: start.addingTimeInterval(offset))
+        }
+        try send("Stop", at: 0)
+        try send("PostModelRequest", at: 0.25)
+        #expect(!engine.aggregateHoldState(at: start.addingTimeInterval(1)).shouldHold)
+        try send("PreModelRequest", at: 2)
+        #expect(engine.aggregateHoldState(at: start.addingTimeInterval(3)).shouldHold)
+        try send("PostModelRequest", at: 4)
+        #expect(engine.sessions.first?.turns["t"]?.lastActivityAt == start.addingTimeInterval(4))
+        try send("Stop", at: 5)
+        #expect(!engine.aggregateHoldState(at: start.addingTimeInterval(6)).shouldHold)
+    }
+
     @Test func codexRawEventIdentifierIsNotPassedThrough() throws {
         let event = try #require(
             try HookAdapterMapper.codexHookEvent(

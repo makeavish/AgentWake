@@ -18,6 +18,7 @@ struct LeaseEngineTests {
         turn: String? = "turn-1",
         subagent: String? = nil,
         tool: String? = nil,
+        modelResponse: Bool? = nil,
         ancestry: [ProcessRef]? = nil,
         backgroundAgents: Int? = nil,
         backgroundOther: Int? = nil,
@@ -31,6 +32,7 @@ struct LeaseEngineTests {
             turnID: turn,
             subagentID: subagent,
             toolID: tool,
+            isModelResponse: modelResponse,
             ancestry: ancestry ?? [agentProcess],
             backgroundAgentTasks: backgroundAgents,
             backgroundOtherTasks: backgroundOther,
@@ -192,7 +194,8 @@ struct LeaseEngineTests {
     @Test func delayedCodexModelResponseCannotReviveAStoppedTurn() {
         let engine = LeaseEngine()
         func send(_ kind: HookAdapterEventKind, _ turn: String, _ seconds: Double) {
-            engine.apply(event(kind, agent: .codexCLI, turn: turn, occurredAt: at(seconds)), at: at(seconds))
+            engine.apply(event(kind, agent: .codexCLI, turn: turn, modelResponse: kind == .activity ? true : nil,
+                               occurredAt: at(seconds)), at: at(seconds))
         }
         send(.turnStarted, "A", 0)
         send(.turnFinished, "A", 1)
@@ -214,14 +217,40 @@ struct LeaseEngineTests {
         #expect(!holds(engine, 26))
     }
 
+    @Test func codexSubagentCanReportModelWorkAfterItsParentStops() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, agent: .codexCLI, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.subagentStarted, agent: .codexCLI, subagent: "worker", occurredAt: at(1)), at: at(1))
+        engine.apply(event(.turnFinished, agent: .codexCLI, occurredAt: at(2)), at: at(2))
+        engine.apply(event(.activity, agent: .codexCLI, subagent: "worker", modelResponse: true,
+                           occurredAt: at(29 * 60)), at: at(29 * 60))
+        let idle = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: nil)
+        engine.refresh(at: at(31 * 60)) { _ in idle }
+        #expect(engine.sessions.first?.subagents["worker"] == at(29 * 60))
+        #expect(engine.sessions.first?.turns.isEmpty == true)
+        #expect(holds(engine, 31 * 60))
+        engine.apply(event(.subagentFinished, agent: .codexCLI, subagent: "worker"), at: at(32 * 60))
+        #expect(!holds(engine, 32 * 60))
+    }
+
+    @Test func lateResponseAfterTimestampFreeStopDoesNotReportNewWork() {
+        let engine = LeaseEngine()
+        engine.apply(event(.turnStarted, agent: .codexCLI), at: at(0))
+        engine.apply(event(.turnFinished, agent: .codexCLI), at: at(1))
+        engine.apply(event(.activity, agent: .codexCLI, modelResponse: true, occurredAt: at(2)), at: at(2))
+        #expect(!holds(engine, 2))
+        #expect(engine.lastEventAtByAgent[.codexCLI] == at(0))
+        #expect(engine.sessions.first?.lastEventKind == .turnFinished)
+    }
+
     @Test func codexModelResponseStillFindsUnseenAndTimedOutWork() {
         let engine = LeaseEngine()
-        engine.apply(event(.activity, agent: .codexCLI, occurredAt: at(0)), at: at(0))
+        engine.apply(event(.activity, agent: .codexCLI, modelResponse: true, occurredAt: at(0)), at: at(0))
         #expect(holds(engine, 1))
         let idle = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 300, newestDescendantStart: nil)
         engine.refresh(at: at(31 * 60)) { _ in idle }
         #expect(!holds(engine, 31 * 60))
-        engine.apply(event(.activity, agent: .codexCLI, occurredAt: at(32 * 60)), at: at(32 * 60))
+        engine.apply(event(.activity, agent: .codexCLI, modelResponse: true, occurredAt: at(32 * 60)), at: at(32 * 60))
         #expect(holds(engine, 32 * 60))
     }
 

@@ -235,10 +235,14 @@ public final class LeaseEngine {
         // Stop for the very response that ended the turn. Ignore it before it
         // changes either the hold or the last work time. Model activity still
         // discovers unseen turns and can recover a turn closed by a timeout.
-        if event.agent == .codexCLI, event.event == .activity, let turnID,
+        if event.agent == .codexCLI, event.event == .activity, event.isModelResponse == true,
+           event.subagentID == nil, let turnID,
            let index = sessionIndex(agent: event.agent, sessionID: sessionID),
-           sessions[index].reopenableAfter[turnID]?.reason == .finished {
-            return
+           sessions[index].closedTurnIDs.contains(turnID) {
+            switch sessions[index].reopenableAfter[turnID]?.reason {
+            case .stale, .expired: break
+            default: return
+            }
         }
         if event.agent != .codexCLI || event.event.reportsWork {
             lastEventAtByAgent[event.agent] = max(lastEventAtByAgent[event.agent] ?? .distantPast, eventTime)

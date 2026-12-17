@@ -53,6 +53,9 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
     public var subagentID: String?
     /// The agent's id for one tool call, shared by its start and finish hooks.
     public var toolID: String?
+    /// Distinguishes a completed model request from fresh model activity.
+    /// Optional so both older and newer adapters can use the same spool.
+    public var isModelResponse: Bool?
     /// Ancestors of the hook process, nearest first, with leading shells removed.
     public var ancestry: [ProcessRef]?
     /// Background agents still running when the turn ended.
@@ -74,6 +77,7 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         case turnID = "turnId"
         case subagentID = "subagentId"
         case toolID = "toolId"
+        case isModelResponse
         case ancestry
         case backgroundAgentTasks
         case backgroundOtherTasks
@@ -93,6 +97,7 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         turnID: String? = nil,
         subagentID: String? = nil,
         toolID: String? = nil,
+        isModelResponse: Bool? = nil,
         ancestry: [ProcessRef]? = nil,
         backgroundAgentTasks: Int? = nil,
         backgroundOtherTasks: Int? = nil,
@@ -110,6 +115,7 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         self.turnID = turnID
         self.subagentID = subagentID
         self.toolID = toolID
+        self.isModelResponse = isModelResponse
         self.ancestry = ancestry
         self.backgroundAgentTasks = backgroundAgentTasks
         self.backgroundOtherTasks = backgroundOtherTasks
@@ -281,6 +287,7 @@ public enum HookAdapterMapper {
             turnID: nonEmptyString(payload["turn_id"]) ?? nonEmptyString(payload["turn-id"]),
             subagentID: nonEmptyString(payload["agent_id"]),
             toolID: nonEmptyString(payload["tool_use_id"]),
+            isModelResponse: nativeEvent == "PostModelRequest" ? true : nil,
             ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
             cwdHash: cwdHash(from: payload, salt: context.cwdHashSalt),
             occurredAt: context.now(),

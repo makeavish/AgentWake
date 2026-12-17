@@ -55,6 +55,8 @@ ran, and that time decides what a late event means:
 
 - Codex can run `PostModelRequest` after the `Stop` for the same response.
   That delayed hook leaves the turn closed and the last work time unchanged.
+  An optional boolean in the event identifies model responses. A new model
+  request can reopen the turn, and subagent activity keeps its own hold alive.
 - A tool event stamped before the turn's `Stop` is a straggler and is ignored.
 - A tool event stamped after it reopens the turn. `Stop` is not always final:
   another Stop hook, or `/goal`, can send Claude Code back to work, and it keeps
