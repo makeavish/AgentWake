@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct IntegrationInstallLocations: Equatable, Sendable {
@@ -21,12 +22,21 @@ public struct IntegrationInstallLocations: Equatable, Sendable {
         self.adapterPath = adapterPath
     }
 
-    public static func defaultLocations(fileManager: FileManager = .default) -> IntegrationInstallLocations {
-        let home = fileManager.homeDirectoryForCurrentUser
+    public static func defaultLocations(
+        fileManager: FileManager = .default, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> IntegrationInstallLocations {
+        func directory(_ key: String, _ fallback: String) -> URL {
+            if let path = environment[key], path.hasPrefix("/") {
+                return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            }
+            return fileManager.homeDirectoryForCurrentUser.appendingPathComponent(fallback)
+        }
+        let claude = directory("CLAUDE_CONFIG_DIR", ".claude")
+        let codex = directory("CODEX_HOME", ".codex")
         return IntegrationInstallLocations(
-            claudeSettingsURL: home.appendingPathComponent(".claude").appendingPathComponent("settings.json"),
-            codexHooksURL: home.appendingPathComponent(".codex").appendingPathComponent("hooks.json"),
-            codexConfigURL: home.appendingPathComponent(".codex").appendingPathComponent("config.toml"),
+            claudeSettingsURL: claude.appendingPathComponent("settings.json"),
+            codexHooksURL: codex.appendingPathComponent("hooks.json"),
+            codexConfigURL: codex.appendingPathComponent("config.toml"),
             adapterPath: defaultAdapterPath()
         )
     }
@@ -108,34 +118,42 @@ public struct IntegrationStatusSnapshot: Equatable, Sendable {
     }
 }
 
-public struct IntegrationPreview: Equatable, Sendable {
-    public var agentID: String
-    public var displayName: String
-    public var settingsFile: String
-    public var dryRunDiff: [String]
-    public var failureReason: String?
+/// A review never exposes the rest of a potentially sensitive configuration.
+public struct IntegrationFileReview: Equatable, Sendable {
+    public let url: URL
+    public let target: URL
+    public let exists: Bool
+    public let changes: Bool
+    public let backup: Bool
+    public let summary: [String]
+    fileprivate let fingerprint: Data
+}
 
-    public init(
-        agentID: String,
-        displayName: String,
-        settingsFile: String,
-        dryRunDiff: [String],
-        failureReason: String? = nil
-    ) {
-        self.agentID = agentID
-        self.displayName = displayName
-        self.settingsFile = settingsFile
-        self.dryRunDiff = dryRunDiff
-        self.failureReason = failureReason
-    }
+public struct IntegrationReview: Equatable, Identifiable, Sendable {
+    public let agent: AgentKind
+    public let files: [IntegrationFileReview]
+    public let command: String
+    public let definitions: String
+    public let eventCount: Int
+    public var id: AgentKind { agent }
+    public var needsChanges: Bool { files.contains(where: \.changes) }
 }
 
 public enum IntegrationManagerError: Error, Equatable, LocalizedError {
     case missingInstallLocations
+    case fileChanged
+    case missingAdapter
+    case brokenLink(String)
     case unsupportedAgent(String)
 
     public var errorDescription: String? {
         switch self {
+        case .fileChanged:
+            "A file or its destination changed after review. Check the new preview before connecting."
+        case .missingAdapter:
+            "Move AgentWake to Applications and open it from there before connecting an agent."
+        case .brokenLink(let file):
+            "The link for \(file) has no readable destination. Fix the link and try again."
         case .missingInstallLocations:
             "Integration install locations are not configured."
         case .unsupportedAgent(let agentID):
@@ -148,7 +166,7 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
     private let settingsStore: SettingsStore?
     private let logStore: LogStore?
     private let fileManager: FileManager
-    private let autoInstallOnStart: Bool
+    private let writeLock = NSRecursiveLock()
     private let installLocations: IntegrationInstallLocations?
     private let homeDirectory: String
     private let now: @Sendable () -> Date
@@ -158,7 +176,6 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
     public init(
         settingsStore: SettingsStore? = nil,
         logStore: LogStore? = nil,
-        autoInstallOnStart: Bool = false,
         installLocations: IntegrationInstallLocations? = nil,
         fileManager: FileManager = .default,
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
@@ -166,39 +183,11 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
     ) {
         self.settingsStore = settingsStore
         self.logStore = logStore
-        self.autoInstallOnStart = autoInstallOnStart
         self.installLocations = installLocations
         self.fileManager = fileManager
         self.homeDirectory = homeDirectory
         self.now = now
         super.init(componentName: "IntegrationManager")
-    }
-
-    public override func start() {
-        super.start()
-
-        guard autoInstallOnStart else {
-            return
-        }
-
-        for agentID in autoInstallCandidateAgentIDs() {
-            guard settingsStore?.settings.integrationSuppressions[agentID]?.doNotAutoInstall != true else {
-                continue
-            }
-
-            do {
-                try installIntegration(agentID: agentID)
-            } catch {
-                logStore?.append(
-                    kind: .degradedConfidence,
-                    metadata: [
-                        "status": "integration-auto-install-failed",
-                        "agentID": agentID,
-                        "failureReason": failureReason(for: error)
-                    ]
-                )
-            }
-        }
     }
 
     public func snapshots() -> [IntegrationStatusSnapshot] {
@@ -273,55 +262,109 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
         return message.isEmpty ? "No integrations configured" : message
     }
 
-    public func installPreviews() -> [IntegrationPreview] {
-        let settings = settingsStore?.settings ?? AgentWakeSettings()
-        return settings.agents.compactMap { configuration -> IntegrationPreview? in
-            guard let agent = AgentKind(agentID: configuration.id) else {
-                return nil
+    /// A login item and a Terminal launch can have different environments.
+    /// Until the user disconnects, check, repair and remove the commands at
+    /// the location the user actually approved, with the current app adapter.
+    private var connectionLocations: IntegrationInstallLocations? {
+        guard var locations = installLocations else { return nil }
+        let connections = settingsStore?.settings.integrationStates ?? [:]
+        for agent in AgentKind.allCases {
+            guard let state = connections[agent.id], state.status == .installed || state.status == .failed,
+                  let path = state.settingsFile, path.hasPrefix("/") else { continue }
+            let file = URL(fileURLWithPath: path)
+            switch agent {
+            case .claudeCode where file.lastPathComponent == "settings.json":
+                locations.claudeSettingsURL = file
+            case .codexCLI where file.lastPathComponent == "hooks.json" || file.lastPathComponent == "config.toml":
+                let home = file.deletingLastPathComponent()
+                locations.codexHooksURL = home.appendingPathComponent("hooks.json")
+                locations.codexConfigURL = home.appendingPathComponent("config.toml")
+            default: break
             }
+        }
+        return locations
+    }
 
-            guard let locations = installLocations else {
-                return IntegrationPreview(
-                    agentID: configuration.id,
-                    displayName: configuration.displayName,
-                    settingsFile: "",
-                    dryRunDiff: [],
-                    failureReason: IntegrationManagerError.missingInstallLocations.localizedDescription
-                )
-            }
+    public func review(_ agent: AgentKind) throws -> IntegrationReview {
+        guard let locations = connectionLocations else { throw IntegrationManagerError.missingInstallLocations }
+        let steps = try installSteps(for: agent, locations: locations)
+        let command: String
+        let definitions: Data
+        let count: Int
+        switch agent {
+        case .claudeCode:
+            command = ClaudeCodeConfigPatcher.command(adapterPath: locations.adapterPath)
+            definitions = try ClaudeCodeConfigPatcher().installPlan(currentData: Data(), adapterPath: locations.adapterPath).patchedData
+            count = HookAdapterMapper.claudeHookEventNames.count
+        case .codexCLI:
+            command = CodexHooksPatcher.command(adapterPath: locations.adapterPath)
+            definitions = try CodexHooksPatcher().installPlan(currentData: Data(), adapterPath: locations.adapterPath).patchedData
+            count = HookAdapterMapper.codexHookEventNames.count
+        }
+        return IntegrationReview(
+            agent: agent, files: try steps.map { try $0.review() }, command: command,
+            definitions: String(decoding: definitions, as: UTF8.self), eventCount: count
+        )
+    }
 
-            let primary = primaryURL(for: agent, locations: locations)
-            do {
-                let steps = try installSteps(for: agent, locations: locations)
-                return IntegrationPreview(
-                    agentID: configuration.id,
-                    displayName: configuration.displayName,
-                    settingsFile: primary.path,
-                    dryRunDiff: steps.flatMap(\.plan.dryRunDiff)
-                )
-            } catch {
-                return IntegrationPreview(
-                    agentID: configuration.id,
-                    displayName: configuration.displayName,
-                    settingsFile: primary.path,
-                    dryRunDiff: [],
-                    failureReason: failureReason(for: error)
-                )
+    /// Check the whole selection before the first write. Recheck the actual target
+    /// at replacement time too, including when ~/.codex is itself a symlink.
+    public func connect(_ approved: [IntegrationReview]) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard let locations = connectionLocations else { throw IntegrationManagerError.missingInstallLocations }
+        guard fileManager.isExecutableFile(atPath: locations.adapterPath),
+              !locations.adapterPath.contains("/AppTranslocation/"),
+              !locations.adapterPath.hasPrefix("/Volumes/") else {
+            throw IntegrationManagerError.missingAdapter
+        }
+        var targets = Set<URL>()
+        for item in approved {
+            guard try review(item.agent) == item else { throw IntegrationManagerError.fileChanged }
+            for file in item.files where !targets.insert(file.target).inserted {
+                throw IntegrationManagerError.fileChanged
             }
+        }
+        for item in approved {
+            let steps = try installSteps(for: item.agent, locations: locations)
+            guard try steps.map({ try $0.review() }) == item.files else { throw IntegrationManagerError.fileChanged }
+            let changed = try apply(steps, approved: item.files)
+            let id = item.agent.id
+            let primary = primaryURL(for: item.agent, locations: locations)
+            try settingsStore?.update { settings in
+                settings.integrationSuppressions[id] = nil
+                if let index = settings.agents.firstIndex(where: { $0.id == id }) {
+                    settings.agents[index].isEnabled = true
+                }
+                if changed || settings.integrationStates[id]?.status != .installed
+                    || settings.integrationStates[id]?.settingsFile != primary.path {
+                    settings.integrationStates[id] = IntegrationState(
+                        agentID: id, status: .installed, integrationID: integrationID(for: id),
+                        settingsFile: primary.path, updatedAt: now()
+                    )
+                }
+            }
+            logStore?.append(kind: .integrationSetup, metadata: ["agentID": id, "status": "installed"])
         }
     }
 
-    /// Only integrations without per-hook approvals remember delivery across launches.
     public func noteEventDelivered(agent: AgentKind, at date: Date) {
-        guard agent != .codexCLI, let settingsStore,
-              var state = settingsStore.settings.integrationStates[agent.rawValue],
-              state.status == .installed,
-              state.firstEventAt == nil,
-              date >= state.updatedAt else {
-            return
+        guard agent != .codexCLI, settingsStore?.settings.integrationStates[agent.id]?.firstEventAt == nil else { return }
+        try? settingsStore?.update { settings in
+            guard var state = settings.integrationStates[agent.id], state.status == .installed,
+                  state.firstEventAt == nil, date >= state.updatedAt else { return }
+            state.firstEventAt = date
+            settings.integrationStates[agent.id] = state
         }
-        state.firstEventAt = date
-        try? settingsStore.recordIntegrationState(state)
+    }
+
+    func noteVerifiedTurn(agent: AgentKind, installedAt: Date, completedAt: Date) {
+        try? settingsStore?.update { settings in
+            guard var state = settings.integrationStates[agent.id], state.status == .installed,
+                  state.updatedAt == installedAt, state.verifiedTurnAt == nil else { return }
+            state.verifiedTurnAt = completedAt
+            settings.integrationStates[agent.id] = state
+        }
     }
 
     @discardableResult
@@ -356,6 +399,8 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
 
     @discardableResult
     public func installIntegration(agentID: String) throws -> String {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         guard let agent = AgentKind(agentID: agentID) else {
             throw IntegrationManagerError.unsupportedAgent(agentID)
         }
@@ -364,7 +409,7 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
         }
 
         do {
-            guard let locations = installLocations else {
+            guard let locations = connectionLocations else {
                 throw IntegrationManagerError.missingInstallLocations
             }
 
@@ -387,7 +432,7 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
                 agentID: agentID,
                 status: .failed,
                 integrationID: integrationID(for: agentID),
-                settingsFile: installLocations.map { primaryURL(for: agent, locations: $0).path },
+                settingsFile: connectionLocations.map { primaryURL(for: agent, locations: $0).path },
                 failureReason: failureReason(for: error)
             )
             throw error
@@ -396,18 +441,21 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
 
     @discardableResult
     public func removeIntegration(agentID: String, at date: Date? = nil) throws -> String {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         guard let agent = AgentKind(agentID: agentID) else {
             throw IntegrationManagerError.unsupportedAgent(agentID)
         }
         let timestamp = date ?? now()
-        let primary = installLocations.map { primaryURL(for: agent, locations: $0) }
+        let paths = connectionLocations
+        let primary = paths.map { primaryURL(for: agent, locations: $0) }
 
         try settingsStore?.recordIntegrationSuppression(
             agentID: agentID,
             reason: "removed-by-user"
         )
 
-        if let locations = installLocations {
+        if let locations = paths {
             do {
                 _ = try apply(try removalSteps(for: agent, locations: locations))
             } catch {
@@ -464,6 +512,8 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
 
     @discardableResult
     public func enableAutoInstall(agentID: String) throws -> String {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         guard AgentKind(agentID: agentID) != nil else {
             throw IntegrationManagerError.unsupportedAgent(agentID)
         }
@@ -490,22 +540,42 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
         "com.agentwake.integration.\(agentID).v1"
     }
 
-    private func autoInstallCandidateAgentIDs() -> [String] {
-        let settings = settingsStore?.settings ?? AgentWakeSettings()
-        return settings.agents.compactMap { configuration in
-            guard configuration.isEnabled, AgentKind(agentID: configuration.id) != nil else {
-                return nil
-            }
-
-            return configuration.id
-        }
-    }
-
     /// One file to change, with the validated result.
     private struct Step {
         var url: URL
         var currentData: Data
         var plan: IntegrationPatchPlan
+
+        /// An agent may reformat its configuration between runs. Comparing
+        /// JSON values keeps whitespace alone from becoming a repair request.
+        var hasEdits: Bool {
+            guard plan.patchedData != currentData else { return false }
+            if url.pathExtension == "json",
+               let original = try? JSONSerialization.jsonObject(with: currentData) as? NSDictionary,
+               let patched = try? JSONSerialization.jsonObject(with: plan.patchedData) as? NSDictionary {
+                return !original.isEqual(patched)
+            }
+            return true
+        }
+
+        func review() throws -> IntegrationFileReview {
+            let exists = FileManager.default.fileExists(atPath: url.path)
+            var base = url
+            var tail: [String] = []
+            while !FileManager.default.fileExists(atPath: base.path), base.path != "/" {
+                if (try? FileManager.default.destinationOfSymbolicLink(atPath: base.path)) != nil {
+                    throw IntegrationManagerError.brokenLink(base.lastPathComponent)
+                }
+                tail.append(base.lastPathComponent)
+                base.deleteLastPathComponent()
+            }
+            var target = base.resolvingSymlinksInPath()
+            for component in tail.reversed() { target.appendPathComponent(component) }
+            return IntegrationFileReview(
+                url: url, target: target, exists: exists, changes: hasEdits,
+                backup: hasEdits && plan.backupRequired, summary: plan.dryRunDiff, fingerprint: Data(SHA256.hash(data: currentData))
+            )
+        }
     }
 
     private func primaryURL(for agent: AgentKind, locations: IntegrationInstallLocations) -> URL {
@@ -580,10 +650,17 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
     }
 
     /// Writes each step whose content differs. Returns whether anything was written.
-    private func apply(_ steps: [Step]) throws -> Bool {
+    private func apply(_ steps: [Step], approved: [IntegrationFileReview]? = nil) throws -> Bool {
         var changed = false
-        for step in steps where step.plan.patchedData != step.currentData {
-            try IntegrationConfigWriter.write(step.plan, to: step.url, fileManager: fileManager)
+        for (index, step) in steps.enumerated() where step.hasEdits {
+            let expected = try approved?[index] ?? step.review()
+            try IntegrationConfigWriter.write(step.plan, to: step.url, fileManager: fileManager) {
+                guard try step.review().target == expected.target,
+                      self.fileManager.fileExists(atPath: step.url.path) == expected.exists,
+                      try self.readConfigDataIfPresent(at: step.url) == step.currentData else {
+                    throw IntegrationManagerError.fileChanged
+                }
+            }
             changed = true
         }
         return changed

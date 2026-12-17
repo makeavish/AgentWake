@@ -1,7 +1,7 @@
 # Architecture
 
 How AgentWake decides to keep the Mac awake, and how the parts fit together.
-This describes the code as of v0.4. The original design is in [tdd.md](tdd.md).
+This describes v0.5. See the [user guide](user-guide.md) for setup, recovery and helper permissions.
 
 ## The question
 
@@ -138,29 +138,35 @@ writing after 2,000 pending files.
 The CLI still uses a Unix socket to reach the app. That socket serves each
 client on its own worker with a deadline and ignores SIGPIPE.
 
-## Lid-Closed Awake
+## Closed-Lid Mode
 
-macOS sleeps on lid close regardless of power assertions. `pmset disablesleep 1`
-prevents it, system-wide, and needs root.
+Open-lid assertions alone do not control lid sleep. The optional root helper
+changes the system-wide `pmset disablesleep` setting. Reading that setting back
+does not prove that a particular Mac will stay awake with the lid closed.
 
 ### The helper is the safety authority
 
-The helper holds a lease, not a switch. The app sends `hold` with a 90-second
-lifetime every 10 seconds while something is working. The helper:
+The app requests a 90-second lease every 10 seconds during work. Automatic
+mode sends `hold`. A desk session starts with `beginDesk` and uses `renewDesk`
+with an ephemeral session ID. These separate commands prevent an older helper
+from accepting a desk request without its power and deadline checks.
+
+During a lease, the helper performs the following checks.
 
 - writes the previous `disablesleep` value to a root-owned ledger, then sets 1
 - restores the previous value when the lease lapses, on `release`, at the time
   limit, or when the battery is at or below the floor while unplugged
-- checks the ledger at startup and every five seconds, so a restart or reboot
-  cannot leave the setting applied
+- checks the ledger at startup and every five seconds, including after a restart
+- refuses desk renewals with a different session ID or an expired lease
+- ends a desk session if external power is absent or unknown, records a failed
+  restore for retry and keeps the original deadline even after a fresh renewal
 - always writes the recorded value on release, even if a prior read matched it,
   and clears the ledger only after a successful write and matching readback
 - refuses to start if `disablesleep` is already 1, leaving another tool's
   setting alone
 - after a time-limit release, refuses further holds until an explicit `release`,
   which the app sends only when the user turns the mode off or on
-- reports the SHA-256 of its own executable, so the app can tell when the
-  installed helper is not the build it ships and replace it
+- reports the SHA-256 of its executable so the app can check compatibility
 
 The reader uses the `SleepDisabled` Boolean that macOS publishes on
 `IOPMrootDomain`. If that is unavailable it requires an explicit 0 or 1 from
@@ -173,11 +179,17 @@ The helper retries unconfirmed restores on subsequent checks.
 
 ### The app follows the work
 
-`ClosedLidModeController` keeps a persisted on/off switch. While on, it renews
-the lease when the engine says something is working, keeps renewing for two
-minutes after the work ends, then releases. A pause releases at once.
-Before starting a lease, the app checks the running helper against the bundled
-build even if the switch was already on when the app was upgraded.
+The automatic switch persists across launches. Desk requests keep their set
+of eligible conversation IDs in memory. Only hook-driven work in those
+conversations can extend the desk request. A process hold or manual timer by
+itself cannot. Both modes allow up to two minutes for work to resume, subject
+to the original deadline. A pause releases immediately and clears the switch.
+
+Desk requests require the bundled helper build. Automatic mode also accepts
+the exact verified helper published in 0.4.1 and 0.4.2. The UI displays a
+positive result only after a successful readback of 1, while the lease is
+current and the check is at most 30 seconds old. Desk results also require
+current external power.
 
 A wrong release with the lid shut cannot be undone until the lid is opened, so
 the settle period errs toward staying awake. A wrong hold is bounded by the
@@ -188,6 +200,7 @@ helper's limits.
 | Cutoff | Enforced by | Notes |
 |---|---|---|
 | Lease not renewed | Helper | Covers the app quitting, crashing or hanging |
+| External power lost or unknown | Helper | Desk sessions only |
 | Battery at or below floor, unplugged | Helper and app | |
 | Time limit | Helper | 12 hours by default, 1 to 24 |
 | Critical thermal pressure | App | From `ProcessInfo.thermalState` |
@@ -234,6 +247,11 @@ called for.
 | Codex | `~/.codex/hooks.json` | Same editor. Deleted on removal if nothing else is in it |
 | Codex, pre-0.4 | `~/.codex/config.toml` | Removal only: the marked block is cut out and the previous `notify` restored |
 
+Startup never installs or repairs agent files. The setup review records each
+resolved target and a digest of the input file. The manager validates the
+selection before writing and checks each file again before replacement.
+Setup persists the current page and selection, never approval to modify a file.
+
 AgentWake owns only handlers whose command carries its owner marker. The command
 string is stable across releases, because Codex asks the user to approve a hook
 again whenever its definition changes.
@@ -249,6 +267,11 @@ AgentWake ignores that saved value for Codex and reports the time of the last
 work event observed during this run, dated when the hook ran. Session starts
 and completions alone leave the `/hooks` guidance visible. A legacy `notify`
 can still close a named turn even when it runs under a different host.
+
+Setup additionally verifies a full native turn for each agent. The start and
+finish must match the session and turn, arrive through the adapter spool,
+and belong to the current installation. A reinstall after a file change resets
+this proof. Activity tracks recent endings in memory only.
 
 ## Where this departs from the original design
 

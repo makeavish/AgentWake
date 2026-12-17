@@ -206,8 +206,19 @@ public enum UnixSocketIO {
     }
 }
 
+/// Even explicit control commands in an isolated development copy must
+/// never install, remove or update the system helper.
+public struct DisconnectedHelperManager: AgentWakePrivilegedHelperManaging {
+    public init() {}
+    public func installState() -> LidHelperInstallState { .notInstalled }
+    public func statusMessage() -> String { "The helper is unavailable in an isolated copy." }
+    public func repair() throws -> String { throw AgentWakeHelperError.unavailable(statusMessage()) }
+    public func unregister() throws -> String { throw AgentWakeHelperError.unavailable(statusMessage()) }
+}
+
 public extension AgentWakePrivilegedHelperManaging {
     func removeLegacyServiceRegistration() {}
+    func automaticInstallState() -> LidHelperInstallState { installState() }
 
     func restoreLidSleep(to value: Int) throws {
         throw AgentWakeHelperError.unavailable("This copy of AgentWake cannot change the lid sleep setting.")
@@ -225,6 +236,7 @@ public protocol AgentWakePrivilegedHelperManaging: Sendable {
     /// Best-effort removal of what an older AgentWake registered. No prompt.
     func removeLegacyServiceRegistration()
     func installState() -> LidHelperInstallState
+    func automaticInstallState() -> LidHelperInstallState
     func statusMessage() -> String
     /// Installs or updates the helper. Shows one administrator prompt.
     func repair() throws -> String
@@ -258,15 +270,22 @@ public final class AgentWakePrivilegedHelperManager: AgentWakePrivilegedHelperMa
         self.bundledBuild = Self.sha256(of: bundleURL.appendingPathComponent(AgentWakeHelperConstants.bundledHelperRelativePath))
     }
 
-    public func installState() -> LidHelperInstallState {
+    public func installState() -> LidHelperInstallState { checkBuild(automatic: false) }
+
+    /// The published 0.4.1 and 0.4.2 helper already verifies and restores
+    /// automatic holds. Keep that exact build working until the user chooses
+    /// the new AC-only feature. Older, unverified binaries still need repair.
+    static let automaticOnlyBuild = "fbc18c6f9096f295f2895e19e243817342aacc0e010cdf971d2a269c4d89b10e"
+
+    public func automaticInstallState() -> LidHelperInstallState { checkBuild(automatic: true) }
+
+    private func checkBuild(automatic: Bool) -> LidHelperInstallState {
         do {
             let response = try client.send(LidHelperRequest(command: .status))
+            if automatic, response.helperBuild == Self.automaticOnlyBuild { return .ready }
             // Same protocol is not enough: a fixed helper must replace the old one.
-            if let running = response.helperBuild,
-               let bundled = bundledBuild,
-               running != bundled {
-                return .outdated
-            }
+            guard let running = response.helperBuild, let bundled = bundledBuild,
+                  running == bundled else { return .outdated }
             return .ready
         } catch AgentWakeHelperError.notInstalled {
             return .notInstalled

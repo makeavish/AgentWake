@@ -1,530 +1,477 @@
-import AppKit
 import AgentWakeCore
+import AppKit
+import SwiftUI
 
 @MainActor
-final class MenuBarApp: NSObject {
-    private static let pauseTomorrowMorningTag = -1
-    private static let pauseIndefinitelyTag = -2
-    private static let keepMacActiveIndefinitelyTag = -2
-
-    private let services: AgentWakeServices
+final class MenuBarApp: NSObject, NSMenuDelegate {
+    let model: WakeModel
     private let statusItem: NSStatusItem
-    private let settingsWindowController: SettingsWindowController
-    private var currentState: AgentWakeState
-    private var refreshTimer: Timer?
-    private var closedLidModeActionInFlight = false
-
-    init(
-        services: AgentWakeServices,
-        statusItem: NSStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength),
-        settingsWindowController: SettingsWindowController? = nil,
-        initialState: AgentWakeState = .idle
-    ) {
-        self.services = services
-        self.statusItem = statusItem
-        self.settingsWindowController = settingsWindowController ?? SettingsWindowController(services: services)
-        self.currentState = initialState
-        super.init()
-        self.statusItem.length = NSStatusItem.squareLength
+    private let menu = NSMenu(title: "AgentWake")
+    private let notifications: InputNotifications
+    private var timer: Timer?
+    private var tracking = false
+    private var running = false
+    private var header: NSHostingView<MenuHeader>?
+    private var previousSignal: MoonSignal?
+    private var previousStatus: WakeStatus?
+    private var setup: MacWindow?
+    private var preferences: MacWindow?
+    private var toolbar: PreferencesToolbar?
+    private var stepAway: MacWindow?
+    private var activity: MacWindow?
+    private var hint: NSPopover?
+    private var lastCheck = Date.distantPast
+    private var services: AgentWakeServices { model.services }
+    var hasUsableMenu: Bool {
+        guard let frame = header?.frame, frame.width > 0, frame.height > 0,
+              statusItem.button?.image?.isTemplate == true else { return false }
+        return [MenuAction.stepAway, .settings, .quit].allSatisfy { expected in
+            menu.items.contains { ($0.representedObject as? MenuAction) == expected && $0.isEnabled }
+        }
     }
 
-    func start() {
+    init(services: AgentWakeServices, isolated: Bool = false) {
+        let model = WakeModel(services, isolated: isolated)
+        self.model = model
+        notifications = InputNotifications(model: model)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        super.init()
+        model.route = { [weak self] in self?.present($0) }
+        model.didRefresh = { [weak self] in self?.render($0) }
+        model.showError = { [weak self] in self?.alert($0, $1) }
+        model.notificationToggle = { [weak self] in self?.notifications.setEnabled($0) }
+        model.offerUninstall = { [weak self] in self?.confirmUninstall() }
+        model.screenChanged = { [weak self] screen in self?.resizeSetup(screen) }
+    }
+
+    func start(presentSetup: Bool = true) {
+        guard !running else { return }
+        running = true
         services.startAll()
-        // Redraw as soon as the lid status changes instead of at the next timer tick.
+        menu.autoenablesItems = false
+        menu.delegate = self
+        statusItem.button?.setAccessibilityTitle("AgentWake")
+        statusItem.menu = menu
+        installMainMenu()
         services.closedLidSafetyMonitor.onChange = { [weak self] in
             DispatchQueue.main.async {
-                self?.refreshState()
+                guard let self, self.running else { return }
+                self.model.refresh()
             }
         }
-        refreshState()
-        DispatchQueue.main.async { [weak self] in
-            self?.presentOnboardingIfNeeded()
+        model.refresh()
+        populate(menu, with: model.snapshot)
+        if presentSetup && !model.snapshot.settings.hasCompletedOnboarding && model.snapshot.settings.setup == nil {
+            // Show the welcome window once. Closing it leaves a resumable
+            // setup item instead of reopening the window on every login.
+            model.save { try services.settingsStore.recordSetupProgress(SetupProgress(.welcome)) }
+            model.resumeSetup()
         }
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.refreshState()
-            }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
+        timer.tolerance = 0.15
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func stop() {
-        refreshTimer?.invalidate()
-        refreshTimer = nil
+        guard running else { return }
+        running = false
+        timer?.invalidate()
+        timer = nil
+        hint?.close()
+        notifications.stop()
+        NSStatusBar.system.removeStatusItem(statusItem)
         services.stopAll()
     }
 
-    private func refreshState() {
-        let activity = services.agentMonitor.activitySnapshot()
-        let nextState = derivedState(from: activity.holdState)
-        let shouldRender = nextState != currentState || statusItem.menu == nil
-        currentState = nextState
-
-        if shouldRender {
-            services.logStore.append(
-                kind: .stateChanged,
-                message: "State changed to \(currentState.menuTitle)",
-                metadata: ["state": currentState.rawValue]
-            )
-        }
-
-        renderMenu(activity)
-    }
-
-    private func derivedState(from holdState: AgentAggregateHoldState) -> AgentWakeState {
-        let assertions = services.assertionManager.snapshot
-        // "Not held yet" right after a turn starts is normal. Only a recorded
-        // error means the system refused.
-        let held = assertions.isHolding || assertions.lastErrorDescription == nil
-        return AgentWakeState.derived(from: holdState, assertionHeld: held)
-    }
-
-    private func renderMenu(_ activity: AgentActivitySnapshot) {
-        let holdState = activity.holdState
-        let snapshot = MenuBarModel.snapshot(
-            currentState: currentState,
-            sessionSummary: activity.summary,
-            closedLidStatus: services.closedLidModeController.status(),
-            closedLidArmed: services.closedLidModeController.isArmed,
-            closedLidActionInFlight: closedLidModeActionInFlight,
-            protectableDetectedSessionCount: activity.protectableProcessCount,
-            isSleepProtectionPaused: holdState.isPaused,
-            isManualKeepMacActive: holdState.isManuallyKeepingAwake,
-            manualKeepMacActiveDetail: manualKeepMacActiveDetail(for: holdState),
-            integrationStatuses: services.integrationManager.snapshots()
-        )
-
-        if let button = statusItem.button {
-            button.title = snapshot.statusItemAccessibilityTitle
-            button.image = statusItemImage(for: snapshot.statusItemIcon)
-            button.imagePosition = .imageOnly
-            button.contentTintColor = statusItemTintColor(snapshot.statusItemIcon.tint)
-            button.setAccessibilityTitle(snapshot.statusItemAccessibilityTitle)
-            button.setAccessibilityLabel("AgentWake status: \(snapshot.statusItemIcon.accessibilityDescription)")
-        }
-
-        statusItem.menu = makeMenu(from: snapshot)
-    }
-
-    private func statusItemImage(for icon: MenuBarStatusIcon) -> NSImage? {
-        let baseConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-        guard let base = NSImage(
-            systemSymbolName: icon.baseSystemImageName,
-            accessibilityDescription: icon.accessibilityDescription
-        )?.withSymbolConfiguration(baseConfiguration) else {
-            return nil
-        }
-
-        guard let overlayName = icon.overlaySystemImageName,
-              let overlay = NSImage(systemSymbolName: overlayName, accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 8, weight: .bold)) else {
-            base.isTemplate = true
-            return base
-        }
-
-        let image = NSImage(size: NSSize(width: 22, height: 18))
-        image.lockFocus()
-        base.draw(in: NSRect(x: 1, y: 1, width: 16, height: 16))
-        overlay.draw(in: NSRect(x: 13, y: 0, width: 8, height: 8))
-        image.unlockFocus()
-        image.isTemplate = true
-        return image
-    }
-
-    private func statusItemTintColor(_ tint: MenuBarStatusTint) -> NSColor? {
-        switch tint {
-        case .warning:
-            return .systemOrange
-        case .secondary, .accent, .unknown:
-            // Let NSStatusBarButton render template images against the actual
-            // menu bar appearance. App-label colors can be nearly invisible
-            // when the menu bar and app appearances differ.
-            return nil
+    private func tick() {
+        guard running else { return }
+        model.refresh()
+        // While a travel check is visible, take new readings instead of
+        // quietly extending a timestamp. An active lease has its own heartbeat.
+        if stepAway?.isVisible == true && !model.busy && !model.snapshot.canEndMode &&
+           Date().timeIntervalSince(lastCheck) >= 15 {
+            lastCheck = Date()
+            let services = services
+            Task.detached(priority: .utility) { services.closedLidModeController.checkNow() }
         }
     }
 
-    private func makeMenu(from snapshot: MenuBarSnapshot) -> NSMenu {
-        let menu = NSMenu(title: "AgentWake")
-        menu.autoenablesItems = false
-
-        for item in snapshot.items {
-            switch item.kind {
-            case .status:
-                menu.addItem(disabledMenuItem(for: item))
-            case .diagnostic, .integrationStatus:
-                menu.addItem(disabledMenuItem(for: item))
-            case .separator:
-                menu.addItem(.separator())
-            case .pauseProtection:
-                menu.addItem(pauseProtectionMenuItem(for: item))
-            case .resumeProtection:
-                menu.addItem(actionMenuItem(for: item, action: #selector(resumeSleepProtection)))
-            case .keepMacActive:
-                menu.addItem(keepMacActiveMenuItem(for: item))
-            case .stopKeepingMacActive:
-                menu.addItem(actionMenuItem(for: item, action: #selector(stopKeepingMacActive)))
-            case .protectDetectedSessions:
-                menu.addItem(actionMenuItem(for: item, action: #selector(protectDetectedSessions)))
-            case .closedLidEnable:
-                menu.addItem(actionMenuItem(for: item, action: #selector(enableClosedLidMode)))
-            case .closedLidDisable:
-                menu.addItem(actionMenuItem(for: item, action: #selector(disableClosedLidMode)))
-            case .repairIntegrations:
-                menu.addItem(actionMenuItem(for: item, action: #selector(repairIntegrations)))
-            case .settings:
-                menu.addItem(actionMenuItem(for: item, action: #selector(openSettings)))
-            case .quit:
-                menu.addItem(actionMenuItem(for: item, action: #selector(quit)))
-            }
-        }
-
-        return menu
-    }
-
-    private func disabledMenuItem(for item: MenuBarItem) -> NSMenuItem {
-        let menuItem = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
-        menuItem.isEnabled = false
-        menuItem.toolTip = item.detail
-        return menuItem
-    }
-
-    private func actionMenuItem(for item: MenuBarItem, action: Selector) -> NSMenuItem {
-        let menuItem = NSMenuItem(title: item.title, action: action, keyEquivalent: "")
-        menuItem.target = self
-        menuItem.isEnabled = item.isEnabled
-        menuItem.toolTip = item.detail
-        return menuItem
-    }
-
-    private func firstLine(of value: String) -> String {
-        value.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? value
-    }
-
-    @objc private func openSettings() {
-        settingsWindowController.refresh()
-        NSApp.setActivationPolicy(.regular)
-        settingsWindowController.showWindow(nil)
-        settingsWindowController.window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    @objc private func refreshStatusNow() {
-        services.agentMonitor.poll()
-        services.assertionManager.reconcile()
-        services.closedLidSafetyMonitor.evaluateSoon()
-        refreshState()
-        settingsWindowController.refresh()
-    }
-
-    @objc private func repairIntegrations() {
-        let failures = repairAgentIntegrations()
-        refreshStatusNow()
-        presentRepairFailuresIfNeeded(failures)
-    }
-
-    @objc private func protectDetectedSessions() {
-        _ = services.agentMonitor.protectDetectedSessions(at: Date())
-        services.assertionManager.reconcile()
-        refreshState()
-        settingsWindowController.refresh()
-    }
-
-    private func pauseProtectionMenuItem(for item: MenuBarItem) -> NSMenuItem {
-        let menuItem = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
-        menuItem.isEnabled = item.isEnabled
-        let submenu = NSMenu(title: item.title)
-        submenu.autoenablesItems = false
-        addPauseOption("Pause for 30 minutes", tag: 30 * 60, to: submenu)
-        addPauseOption("Pause for 1 hour", tag: 60 * 60, to: submenu)
-        addPauseOption("Pause for 4 hours", tag: 4 * 60 * 60, to: submenu)
-        addPauseOption("Pause until tomorrow morning", tag: Self.pauseTomorrowMorningTag, to: submenu)
-        addPauseOption("Pause indefinitely", tag: Self.pauseIndefinitelyTag, to: submenu)
-        menuItem.submenu = submenu
-        return menuItem
-    }
-
-    private func keepMacActiveMenuItem(for item: MenuBarItem) -> NSMenuItem {
-        let menuItem = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
-        menuItem.isEnabled = item.isEnabled
-        let submenu = NSMenu(title: item.title)
-        submenu.autoenablesItems = false
-        addKeepMacActiveOption("For 30 minutes", tag: 30 * 60, to: submenu)
-        addKeepMacActiveOption("For 1 hour", tag: 60 * 60, to: submenu)
-        addKeepMacActiveOption("For 4 hours", tag: 4 * 60 * 60, to: submenu)
-        addKeepMacActiveOption("Indefinitely", tag: Self.keepMacActiveIndefinitelyTag, to: submenu)
-        menuItem.submenu = submenu
-        return menuItem
-    }
-
-    private func addKeepMacActiveOption(_ title: String, tag: Int, to menu: NSMenu) {
-        let item = NSMenuItem(title: title, action: #selector(keepMacActiveOption(_:)), keyEquivalent: "")
-        item.target = self
-        item.tag = tag
-        item.isEnabled = true
-        menu.addItem(item)
-    }
-
-    private func addPauseOption(_ title: String, tag: Int, to menu: NSMenu) {
-        let item = NSMenuItem(title: title, action: #selector(pauseSleepProtectionOption(_:)), keyEquivalent: "")
-        item.target = self
-        item.tag = tag
-        item.isEnabled = true
-        menu.addItem(item)
-    }
-
-    @objc private func pauseSleepProtectionOption(_ sender: NSMenuItem) {
-        pauseSleepProtection(until: pauseExpiration(forTag: sender.tag, from: Date()))
-    }
-
-    @objc private func keepMacActiveOption(_ sender: NSMenuItem) {
-        keepMacActive(until: keepMacActiveExpiration(forTag: sender.tag, from: Date()))
-    }
-
-    private func keepMacActive(until expiresAt: Date?) {
-        do {
-            try services.settingsStore.keepMacAwake(until: expiresAt)
-            services.agentMonitor.poll()
-            services.assertionManager.reconcile()
-            services.closedLidSafetyMonitor.evaluateSoon()
-            refreshState()
-            settingsWindowController.refresh()
-        } catch {
-            presentMessage(title: "Could not keep Mac active", message: error.localizedDescription, style: .warning)
-        }
-    }
-
-    @objc private func stopKeepingMacActive() {
-        do {
-            try services.settingsStore.stopKeepingMacAwake()
-            services.agentMonitor.poll()
-            services.assertionManager.reconcile()
-            services.closedLidSafetyMonitor.evaluateSoon()
-            refreshState()
-            settingsWindowController.refresh()
-        } catch {
-            presentMessage(title: "Could not stop keeping Mac active", message: error.localizedDescription, style: .warning)
-        }
-    }
-
-    private func pauseSleepProtection(until expiresAt: Date?) {
-        do {
-            try services.settingsStore.pauseSleepProtection(until: expiresAt)
-            services.agentMonitor.poll()
-            services.assertionManager.reconcile()
-            services.closedLidSafetyMonitor.evaluateSoon()
-            refreshState()
-            settingsWindowController.refresh()
-        } catch {
-            presentMessage(title: "Could not pause sleep protection", message: error.localizedDescription, style: .warning)
-        }
-    }
-
-    private func pauseExpiration(forTag tag: Int, from now: Date) -> Date? {
-        if tag > 0 {
-            return now.addingTimeInterval(TimeInterval(tag))
-        }
-        if tag == Self.pauseTomorrowMorningTag {
-            return Calendar.current.nextDate(
-                after: now,
-                matching: DateComponents(hour: 8, minute: 0, second: 0),
-                matchingPolicy: .nextTime
-            )
-        }
-        if tag == Self.pauseIndefinitelyTag {
-            return nil
-        }
-        return nil
-    }
-
-    private func keepMacActiveExpiration(forTag tag: Int, from now: Date) -> Date? {
-        if tag > 0 {
-            return now.addingTimeInterval(TimeInterval(tag))
-        }
-        if tag == Self.keepMacActiveIndefinitelyTag {
-            return nil
-        }
-        return nil
-    }
-
-    private func manualKeepMacActiveDetail(for holdState: AgentAggregateHoldState) -> String? {
-        guard holdState.isManuallyKeepingAwake else {
-            return nil
-        }
-
-        guard let expiresAt = holdState.manualKeepAwakeExpiresAt else {
-            return "Manual Mac-active hold is on indefinitely."
-        }
-
-        return "Manual Mac-active hold ends in \(relativeDuration(until: expiresAt, from: Date()))."
-    }
-
-    private func relativeDuration(until date: Date, from now: Date) -> String {
-        let seconds = max(0, Int(date.timeIntervalSince(now)))
-        if seconds < 60 {
-            return "\(seconds) seconds"
-        }
-
-        let minutes = seconds / 60
-        if minutes < 60 {
-            return minutes == 1 ? "1 minute" : "\(minutes) minutes"
-        }
-
-        let hours = minutes / 60
-        if hours < 24 {
-            return hours == 1 ? "1 hour" : "\(hours) hours"
-        }
-
-        let days = hours / 24
-        return days == 1 ? "1 day" : "\(days) days"
-    }
-
-    @objc private func resumeSleepProtection() {
-        do {
-            try services.settingsStore.resumeSleepProtection()
-            services.agentMonitor.clearPauseAll()
-            services.agentMonitor.poll()
-            services.assertionManager.reconcile()
-            services.closedLidSafetyMonitor.evaluateSoon()
-            refreshState()
-            settingsWindowController.refresh()
-        } catch {
-            presentMessage(title: "Could not resume sleep protection", message: error.localizedDescription, style: .warning)
-        }
-    }
-
-    @objc private func enableClosedLidMode() {
-        guard !closedLidModeActionInFlight, confirmClosedLidEnable() else {
-            return
-        }
-        let services = self.services
-        runClosedLidAction(failureTitle: "Could not turn on Lid-Closed Awake") {
-            try services.enableClosedLidMode()
-        }
-    }
-
-    @objc private func disableClosedLidMode() {
-        guard !closedLidModeActionInFlight else {
-            return
-        }
-        let services = self.services
-        runClosedLidAction(failureTitle: "Lid sleep may still be disabled") {
-            try services.disableClosedLidMode()
-        }
-    }
-
-    /// Runs a lid-mode change off the main thread. It can wait on an
-    /// administrator prompt, and the menu must stay usable meanwhile.
-    private func runClosedLidAction(failureTitle: String, action: @escaping @Sendable () throws -> String) {
-        closedLidModeActionInFlight = true
-        refreshState()
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try action() }
-            DispatchQueue.main.async {
-                guard let self else {
-                    return
-                }
-
-                self.closedLidModeActionInFlight = false
-                self.refreshState()
-                self.settingsWindowController.refresh()
-                if case .failure(let error) = result {
-                    self.presentMessage(title: failureTitle, message: error.localizedDescription, style: .warning)
-                }
-            }
-        }
-    }
-
-    private func confirmClosedLidEnable() -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Turn On Lid-Closed Awake?"
-        alert.informativeText = ClosedLidUserFacingCopy.enableConfirmation(
-            settings: services.settingsStore.settings.safety,
-            helperInstalled: services.closedLidModeController.status() != .needsHelper
-                && AgentWakePrivilegedHelperManager.isInstalledOnDisk
-        )
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Turn On")
-        alert.addButton(withTitle: "Cancel")
-        let response = runFrontmostAlert(alert)
-        NSApp.setActivationPolicy(.accessory)
-        return response == .alertFirstButtonReturn
-    }
-
-    private func repairAgentIntegrations() -> [String] {
-        var failures: [String] = []
-        for agentID in ["claude-code", "codex-cli"] {
-            do {
-                _ = try services.integrationManager.enableAutoInstall(agentID: agentID)
-            } catch {
-                failures.append("\(agentID): \(error.localizedDescription)")
-            }
-        }
-        return failures
-    }
-
-    private func presentRepairFailuresIfNeeded(_ failures: [String]) {
-        guard !failures.isEmpty else {
-            return
-        }
-
-        let alert = NSAlert()
-        alert.messageText = "Integration repair failed"
-        alert.informativeText = failures.joined(separator: "\n")
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
-        runFrontmostAlert(alert)
-        NSApp.setActivationPolicy(.accessory)
-    }
-
-    private func presentOnboardingIfNeeded() {
-        guard ProcessInfo.processInfo.environment["AGENTWAKE_SKIP_ONBOARDING"] != "1" else {
-            return
-        }
-
-        var settings = services.settingsStore.settings
-        guard !settings.hasCompletedOnboarding else {
-            return
-        }
-
-        let onboarding = OnboardingWindowController(previews: services.integrationManager.installPreviews())
-        let response = onboarding.runFrontmostModal()
-
-        settings.hasCompletedOnboarding = true
-        try? services.settingsStore.save(settings)
-
-        if response == .openSettings {
-            openSettings()
+    func reopen() {
+        model.refresh()
+        if let window = [setup, stepAway, preferences, activity].compactMap({ $0 }).first(where: { $0.isVisible || $0.isMiniaturized }) {
+            window.present()
+        } else if model.snapshot.setup != nil {
+            model.resumeSetup()
         } else {
-            NSApp.setActivationPolicy(.accessory)
+            present(.settings(.general))
         }
     }
 
-    private func presentMessage(title: String, message: String, style: NSAlert.Style) {
+    private func render(_ state: MenuBarModel) {
+        let status = state.status
+        if previousSignal != status.signal {
+            statusItem.button?.image = MenuSymbol.image(status.signal)
+            previousSignal = status.signal
+            services.logStore.append(kind: .stateChanged, message: status.title, metadata: ["state": status.signal.rawValue])
+        }
+        if previousStatus != status {
+            statusItem.button?.setAccessibilityLabel(status.accessibilityLabel)
+            statusItem.button?.toolTip = status.accessibilityLabel
+            if previousStatus?.signal != status.signal, let window = NSApp.keyWindow, NSApp.isActive {
+                NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+                    .announcement: status.accessibilityLabel,
+                    .priority: NSAccessibilityPriorityLevel.medium.rawValue
+                ])
+            }
+            previousStatus = status
+        }
+        notifications.update(state)
+        if tracking { refreshOpenMenu(state) }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard !tracking else { return }
+        hint?.close()
+        model.refresh()
+        populate(menu, with: model.snapshot)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu.items.isEmpty { menuNeedsUpdate(menu) }
+        tracking = true
+    }
+    func menuDidClose(_ menu: NSMenu) { tracking = false }
+
+    private func populate(_ menu: NSMenu, with state: MenuBarModel) {
+        menu.removeAllItems()
+        let info = NSMenuItem()
+        let view = NSHostingView(rootView: MenuHeader(snapshot: state))
+        // Disabling intrinsic sizing gives AppKit a zero-height menu item.
+        view.sizingOptions = [.intrinsicContentSize]
+        view.setFrameSize(view.intrinsicContentSize)
+        header = view
+        info.view = view
+        info.title = state.status.accessibilityLabel
+        info.isEnabled = false
+        menu.addItem(info)
+        menu.addItem(.separator())
+        for entry in state.controls { menu.addItem(item(entry)) }
+        menu.addItem(.separator())
+        for entry in state.footer { menu.addItem(item(entry)) }
+    }
+
+    private func refreshOpenMenu(_ state: MenuBarModel) {
+        if let header {
+            header.rootView = MenuHeader(snapshot: state)
+            let size = header.intrinsicContentSize
+            if header.frame.size != size { header.setFrameSize(size) }
+        }
+        menu.items.first?.title = state.status.accessibilityLabel
+        let entries = state.controls + state.footer
+        // Avoid replacing the tracking menu or moving the selected command.
+        // An action that is no longer valid cannot be invoked.
+        for item in menu.items {
+            guard let action = item.representedObject as? MenuAction else { continue }
+            let updated = entries.first { $0.action == action }
+            item.isEnabled = updated?.enabled == true
+            if let updated, item.title != updated.title { item.title = updated.title }
+        }
+    }
+
+    private func item(_ entry: MenuEntry) -> NSMenuItem {
+        let shortcut = entry.action == .settings ? "," : entry.action == .quit ? "q" : ""
+        let item = NSMenuItem(title: entry.title, action: #selector(performMenuAction(_:)), keyEquivalent: shortcut)
+        item.representedObject = entry.action
+        item.target = self
+        item.isEnabled = entry.enabled
+        if entry.action == .timers || entry.action == .pauseFor {
+            let pause = entry.action == .pauseFor
+            let submenu = NSMenu(title: entry.title)
+            submenu.autoenablesItems = false
+            if pause && model.snapshot.lid.automatic {
+                let note = NSMenuItem(title: "Automatic mode stays off after you resume", action: nil, keyEquivalent: "")
+                note.isEnabled = false
+                submenu.addItem(note)
+                submenu.addItem(.separator())
+            }
+            func option(_ title: String, _ tag: Int) {
+                let item = NSMenuItem(title: title, action: #selector(duration(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = tag
+                item.representedObject = entry.action
+                submenu.addItem(item)
+            }
+            if !pause { option("1 Minute", 1) }
+            option("30 Minutes", 30)
+            option("1 Hour", 60)
+            option("4 Hours", 240)
+            if pause {
+                option("Until Tomorrow at 8 AM", -1)
+            } else {
+                option("Until Stopped", -1)
+                let count = model.snapshot.activity.protectableProcessCount
+                if count > 0 {
+                    submenu.addItem(.separator())
+                    option(count == 1 ? "While This Agent Is Open" : "While These \(count) Agents Are Open", -2)
+                }
+            }
+            item.submenu = submenu
+        }
+        return item
+    }
+
+    @objc private func duration(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? MenuAction, !model.busy else { return }
+        model.refresh()
+        guard !model.snapshot.paused else { return }
+        if action == .pauseFor {
+            if sender.tag > 0 {
+                model.pause(minutes: sender.tag)
+            } else {
+                let calendar = Calendar.current
+                guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: Date()),
+                      let end = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow) else { return }
+                model.perform("pause AgentWake", lid: true) { try $0.pause(until: end) }
+            }
+        } else if sender.tag == -2 {
+            model.holdProcesses()
+        } else {
+            model.setTimer(minutes: sender.tag > 0 ? sender.tag : nil)
+        }
+    }
+
+    @objc private func performMenuAction(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? MenuAction else { return }
+        model.refresh()
+        let state = model.snapshot
+        guard (state.controls + state.footer).contains(where: { $0.action == action && $0.enabled }) else { return }
+        switch action {
+        case .finishSetup: model.resumeSetup()
+        case .finishSample: model.finishSample()
+        case .activity: present(.activity)
+        case .lastRun: present(.lastRun)
+        case .stepAway: present(.stepAway)
+        case .endMode: model.endMode()
+        case .stopTimer: model.stopTimer()
+        case .pause: model.pause()
+        case .resume: model.resume()
+        case .timers, .pauseFor: break
+        case .repair(let agent): model.manage(agent, verify: false)
+        case .settings: openSettings()
+        case .quit: NSApp.terminate(nil)
+        }
+    }
+
+    private func present(_ destination: Destination) {
+        switch destination {
+        case .setup:
+            if setup == nil {
+                let window = MacWindow(title: "AgentWake", size: setupSize(model.screen)) { Onboarding(model: model) }
+                window.onClose = { [weak self] in
+                    self?.model.finishSample()
+                    self?.setup = nil
+                }
+                setup = window
+            }
+            setup?.present()
+        case .setupFinished:
+            setup?.close()
+            showHint()
+        case .settings(let pane):
+            if preferences == nil {
+                let window = MacWindow(title: "AgentWake Settings", size: .init(width: 560, height: 564)) {
+                    Preferences(model: model)
+                }
+                toolbar = PreferencesToolbar(model: model, window: window)
+                window.onFocus = { [weak self] in
+                    self?.model.updateSettings()
+                    self?.notifications.refreshPermission()
+                }
+                preferences = window
+            }
+            toolbar?.select(pane)
+            preferences?.present()
+        case .stepAway:
+            if stepAway == nil {
+                let window = MacWindow(title: "Step Away", size: .init(width: 430, height: 472)) { StepAway(model: model) }
+                window.onClose = { [weak self] in self?.stepAway = nil }
+                stepAway = window
+            }
+            lastCheck = Date()
+            stepAway?.present()
+            model.recheck()
+        case .activity, .lastRun:
+            model.lastRun = destination == .lastRun
+            if activity == nil {
+                activity = MacWindow(title: "AgentWake Activity", size: .init(width: 432, height: 400)) {
+                    Activity(model: model)
+                }
+            }
+            activity?.present()
+        case .showMoon: showHint()
+        }
+    }
+
+    private func setupSize(_ screen: SetupScreen) -> NSSize {
+        switch screen {
+        case .choose: .init(width: 552, height: 424)
+        case .review: .init(width: 568, height: 568)
+        case .verify: .init(width: 552, height: 475)
+        default: .init(width: 552, height: 470)
+        }
+    }
+
+    private func resizeSetup(_ screen: SetupScreen) {
+        guard let setup else { return }
+        let size = setupSize(screen)
+        let frame = NSRect(x: setup.frame.midX - size.width / 2, y: setup.frame.midY - size.height / 2,
+                           width: size.width, height: size.height)
+        setup.setFrame(setup.constrainFrameRect(frame, to: setup.screen), display: true, animate: false)
+    }
+
+    private func showHint() {
+        hint?.close()
+        guard let button = statusItem.button, let window = button.window, window.isVisible,
+              let screen = window.screen, screen.frame.contains(window.frame),
+              window.occlusionState.contains(.visible) else {
+            if preferences?.isKeyWindow == true {
+                alert("The moon isn’t visible", "Reveal the menu bar or open AgentWake again from Spotlight.")
+            }
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        popover.contentViewController = NSHostingController(rootView:
+            Text("Find AgentWake here.").fontWeight(.medium).padding(.horizontal, 15).padding(.vertical, 12)
+        )
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        hint = popover
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak popover] in popover?.close() }
+    }
+
+
+    private func installMainMenu() {
+        let bar = NSMenu()
+        func submenu(_ title: String) -> NSMenu {
+            let item = NSMenuItem()
+            bar.addItem(item)
+            let menu = NSMenu(title: title)
+            item.submenu = menu
+            return menu
+        }
+        let app = submenu("AgentWake")
+        app.addItem(withTitle: "About AgentWake", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide AgentWake", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit AgentWake", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let file = submenu("File")
+        file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = submenu("Edit")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let windows = submenu("Window")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        NSApp.windowsMenu = windows
+        NSApp.mainMenu = bar
+    }
+
+    @objc private func openSettings() { present(.settings(model.pane)) }
+
+    private func alert(_ title: String, _ detail: String) {
         let alert = NSAlert()
         alert.messageText = title
-        alert.informativeText = message
-        alert.alertStyle = style
+        alert.informativeText = detail
         alert.addButton(withTitle: "OK")
-        runFrontmostAlert(alert)
-        NSApp.setActivationPolicy(.accessory)
+        show(alert) { _ in }
     }
 
-    @discardableResult
-    private func runFrontmostAlert(_ alert: NSAlert) -> NSApplication.ModalResponse {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-
-        let window = alert.window
-        window.level = .modalPanel
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        window.orderFrontRegardless()
-
-        return alert.runModal()
+    private func show(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+        if let window = NSApp.keyWindow, window.attachedSheet == nil {
+            alert.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            completion(alert.runModal())
+        }
     }
 
-    @objc private func quit() {
-        NSApp.terminate(nil)
+    private func confirmUninstall() {
+        guard !model.isolated, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let alert = NSAlert()
+        alert.messageText = "Uninstall AgentWake?"
+        alert.informativeText = "Restore lid sleep, remove AgentWake’s hooks and helper, turn off launch at login, then move the app to Trash. macOS may ask for administrator approval. If a step fails, the app stays here so you can try again."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Uninstall").hasDestructiveAction = true
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Also remove saved settings"
+        show(alert) { [weak self] result in
+            guard result == .alertSecondButtonReturn, let self else { return }
+            let reset = alert.suppressionButton?.state == .on
+            self.model.perform("uninstall AgentWake", lid: true) { services in
+                try services.uninstall(removeSettings: reset)
+            } then: { [weak self] _ in
+                guard let self else { return }
+                do {
+                    if LaunchAtLoginController.displayState != .off {
+                        try LaunchAtLoginController.setEnabled(false)
+                    }
+                    if !reset { try self.services.settingsStore.setLaunchAtLogin(false) }
+                    try FileManager.default.trashItem(at: Bundle.main.bundleURL, resultingItemURL: nil)
+                    if self.model.quitWhenIdle == nil { NSApp.terminate(nil) }
+                } catch {
+                    self.alert("Uninstall stopped", "The hooks and helper were removed. The app remains in place. \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+}
+
+/// A single non-interactive header in a stock NSMenu. Live changes to this
+/// view leave keyboard navigation and tracking in the rest of the menu intact.
+struct MenuHeader: View {
+    let snapshot: MenuBarModel
+
+    var body: some View {
+        let status = snapshot.status
+        let sessions = snapshot.sessions
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                MoonTile(signal: status.signal, size: 31)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(status.title).font(.system(size: 13, weight: .semibold))
+                    Text(status.detail).foregroundStyle(.secondary).font(.system(size: 12)).monospacedDigit()
+                }
+            }.accessibilityElement(children: .combine)
+            if !sessions.isEmpty {
+                Divider()
+                ForEach(sessions.prefix(4), id: \.row.localID) { session in
+                    HStack {
+                        Text(session.name).fontWeight(.medium)
+                        Spacer()
+                        Text(session.detail).monospacedDigit().foregroundStyle(.secondary)
+                    }.accessibilityElement(children: .combine)
+                }
+                if sessions.count > 4 { Text("\(sessions.count - 4) more in Activity…").foregroundStyle(.secondary) }
+            } else if let setup = snapshot.setup, setup.page == .verify {
+                Divider()
+                ForEach(setup.selected) { agent in
+                    HStack {
+                        Text(agent.displayName).fontWeight(.medium)
+                        Spacer()
+                        Text(setup.pending(in: snapshot.settings).contains(agent) ? "Needs verification" : "Connected")
+                            .foregroundStyle(.secondary)
+                    }.accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 15).padding(.top, 8).padding(.bottom, 4)
+        .frame(width: 296, alignment: .leading).fixedSize(horizontal: false, vertical: true)
     }
 }

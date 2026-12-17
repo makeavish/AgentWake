@@ -15,13 +15,15 @@ if CommandLine.arguments.contains("--smoke-test") {
     let app = MenuBarApp(
         services: AgentWakeServices(
             lidHelperClient: DisconnectedLidHelperClient(),
+            privilegedHelperManager: DisconnectedHelperManager(),
             lidSafetyInputProvider: { _ in
                 LidSafetyInput(isOnBattery: nil, batteryPercent: nil, thermalPressure: nil, temperature: .unavailable)
             },
             paths: AgentWakePaths(applicationSupportDirectory: smokeDirectory)
-        )
+        ), isolated: true
     )
-    app.start()
+    app.start(presentSetup: false)
+    precondition(app.hasUsableMenu, "AgentWake menu is missing its status or actions")
     app.stop()
     print("AgentWake launch smoke passed")
 } else {

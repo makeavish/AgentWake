@@ -1,0 +1,90 @@
+# AgentWake user guide
+
+[Get started](../README.md#first-run) · [Closed-Lid Mode](#closed-lid-mode) · [Restore lid sleep](#restore-lid-sleep) · [Local data](#local-data) · [Command line](#command-line)
+
+## Connect a local agent
+
+Open the moon in the menu bar. Choose **Finish Setup** or go to **Settings → Agents**. If you can’t find the moon, open AgentWake again from Applications. **Settings → General → Show Welcome** replays the introduction.
+
+Each connection adds commands to the agent’s own hook configuration. Review the proposed commands and file locations before you connect.
+
+- Claude Code uses `~/.claude/settings.json`.
+- Codex uses `~/.codex/hooks.json`. A migration from a release before 0.4 can also remove AgentWake’s legacy block from `~/.codex/config.toml` and restore the previous `notify` command.
+- If AgentWake receives an absolute `CLAUDE_CONFIG_DIR` or `CODEX_HOME` in its environment, it uses that directory instead. An app opened from Finder may have a different environment from your shell. Check the paths in the preview. AgentWake remembers the approved location across launches. To switch directories, disconnect first, then connect again from the new environment.
+
+The editor follows symlinks and preserves unrelated hooks. Before changing an existing nonempty file it saves a backup next to the target, keeping the last three. If the file or its target changes after the preview, review the new version. Closing setup saves your place and choices. It never saves permission to write a file later.
+
+### Verify the connection
+
+Start a fresh local session. Open `/hooks` and compare the installed command with the one in AgentWake. In Codex, approve the matching entries, including `UserPromptSubmit` and `Stop`. Ask the agent a short question and wait for the reply to finish.
+
+AgentWake looks for both events from the same turn after installation. A session launch or a completion message alone can’t verify a connection. During first setup, **Finish Later** leaves the check in the menu. Choose **Don’t Remind Me** to keep the connection and leave the check in Settings only. If the check stalls, use **Settings → Agents → Check Files**. A checkmark for a previous turn records a past success. Start a new task and watch Activity to see whether events are arriving now.
+
+Turn off monitoring for an agent to ignore its events while leaving its commands installed. **Disconnect** removes its AgentWake hooks. A future launch won’t silently reinstall them.
+
+## What keeps the Mac awake
+
+With the lid open, AgentWake asks macOS to prevent idle system sleep. The display may turn off. A turn stays open while the agent thinks, uses a tool or runs a subagent. Completion, failure, interruption, an idle signal or process exit can end a turn. If the agent reports that it needs your input, its request lasts up to 15 minutes while it waits. Other ongoing work can still keep the Mac awake.
+
+Two conversations in one process count separately. **Keep Awake For** also lets you keep a detected process awake between turns. Closing a chat tab may leave its host process running. A manual timer by itself never starts Closed-Lid Mode.
+
+Open **Show Activity** for current work or **Show Last Run** for recent endings since launch. The last 20 endings are kept in memory. See [how the engine handles quiet or abandoned turns](architecture.md).
+
+## Closed-Lid Mode
+
+<p align="center">
+  <img src="assets/step-away.png" width="460" alt="Step Away offers a plugged-in, 90-minute request for two example agent sessions. The lid must stay open until a check succeeds." />
+</p>
+
+For one session, plug in the Mac, leave it on a hard surface with airflow, and start a task. Choose **Step Away → Leave on desk**, set an end time and review the helper if prompted. Installing the helper and requesting the setting are separate actions. Wait for **Lid sleep is off** with a recent check before closing the lid.
+
+- A desk session follows the conversations active when you requested it. Starting unrelated work won’t extend it. The helper ends the request on loss of external power, even if the app stops responding.
+- For ongoing use, **Settings → Lid & Safety → Automatic mode** follows agent work across sessions and restarts. It can work on battery down to your chosen floor. Turn off automatic mode to request a single desk session.
+- Both modes normally allow about two minutes after work ends for the next turn to start. The approved deadline and safety limits still apply. **End Closed-Lid Mode** asks for restoration immediately.
+- **Pause AgentWake** ends both kinds of closed-lid request and stops timers. When a pause ends, monitoring resumes with the lid open. Turn automatic mode back on separately if you want it.
+
+The check confirms a system setting. It can’t predict physical sleep, power loss or the behavior of an external display. Before travelling, pause AgentWake and check that your Mac actually sleeps.
+
+### Limits and upgrades
+
+The helper renews a 90-second lease at the app’s request. If the app exits unexpectedly, the helper checks for expiry every five seconds and retries an unconfirmed restore. It enforces the time limit (12 hours by default) and battery floor (15% by default). The app can end the request under critical thermal pressure or after three consecutive hot readings with verified sensor units. Some Macs don’t provide those units.
+
+The helper distributed with 0.4.1 and 0.4.2 can continue automatic mode. A desk session requires the new helper because it enforces external power and a fixed deadline independently. End any current hold before updating the helper in **Lid & Safety**. macOS asks for administrator approval.
+
+### Restore lid sleep
+
+Open the lid, choose **End Closed-Lid Mode**, then check **Step Away**. If the app can’t confirm restoration, keep it open and use **Check Again**. A failed renewal triggers an immediate restore attempt. If the helper repeatedly fails to save a request, end the mode and check **Lid & Safety** for an update. AgentWake retains its recovery record until it confirms the change. If another tool disabled lid sleep, or no ownership record remains, AgentWake leaves the setting alone.
+
+For a Mac affected by the old 0.4.0 recovery bug, first check that no other app needs the setting. Run `pmset -g live`. If `SleepDisabled 1` remains after turning off Closed-Lid Mode and you know the setting should be off, run `sudo pmset disablesleep 0`. This changes the system setting for the entire Mac. Run `pmset -g live` again to check. A missing row is inconclusive.
+
+### Helper permissions
+
+Ordinary use with the lid open needs no helper. The optional helper runs as a root-owned service from `/Library/PrivilegedHelperTools`. Its Unix socket checks the installing user’s ID. Any program running as that user can request a bounded change to `pmset disablesleep`. The ad-hoc signature cannot identify a trusted caller. See [the permission model](architecture.md#trust-without-a-developer-id).
+
+## Local data
+
+AgentWake sends no telemetry. A hook receives the agent’s full event. Its adapter discards the prompt, tool input and output, model name and transcript path before writing a reduced event locally.
+
+- Events can include the agent, host, event type and time, session, turn, subagent, tool and process identifiers, ancestor process start times, task counts and a salted working-directory hash.
+- `~/Library/Application Support/AgentWake/` holds preferences, connection paths and timestamps, a local salt, a bounded audit log, runtime state and pending events. Hooks can queue events while AgentWake is closed. On launch it ignores events older than six hours. The adapter stops writing at 2,000 pending files.
+- Hook configuration backups can contain the rest of your agent settings. Treat them as private. A local log may include paths and errors.
+- Input alerts are optional. They name the agent without including a prompt. The report in **Settings → Support** omits raw errors, paths and session identifiers. Preview it before copying.
+
+## Command line
+
+The [source checkout](development.md) includes a wrapper that runs the Swift command-line client. With the app running, use it from the repository root.
+
+```sh
+scripts/agentwake status
+scripts/agentwake list
+scripts/agentwake integrations status
+scripts/agentwake closed-lid status
+scripts/agentwake helper status
+scripts/agentwake doctor
+```
+
+`scripts/agentwake pause 30m` pauses protection. `scripts/agentwake release now` ends current requests. `scripts/agentwake closed-lid enable` turns on automatic mode and can prompt for administrator approval. `scripts/agentwake closed-lid disable` ends the mode.
+
+## Uninstall
+
+In **Settings → Support**, choose **Uninstall**. You can also remove saved settings. AgentWake first tries to restore lid sleep, then removes its hooks and helper, disables launch at login, and moves the app to Trash. If a step fails, the app stays in place so you can fix the problem and retry.

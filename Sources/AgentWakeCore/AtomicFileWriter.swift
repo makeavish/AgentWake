@@ -9,7 +9,8 @@ enum AtomicFileWriter {
     static func write(
         _ data: Data,
         to destinationURL: URL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        verify: () throws -> Void = {}
     ) throws {
         let target = destinationURL.resolvingSymlinksInPath()
         let directoryURL = target.deletingLastPathComponent()
@@ -17,24 +18,23 @@ enum AtomicFileWriter {
 
         let existingMode = (try? fileManager.attributesOfItem(atPath: target.path))?[.posixPermissions] as? NSNumber
         let temporaryURL = directoryURL.appendingPathComponent(".\(target.lastPathComponent).\(UUID().uuidString).tmp")
-        guard fileManager.createFile(atPath: temporaryURL.path, contents: nil) else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporaryURL.path])
+        // Keep one descriptor from creation through sync. In particular, the
+        // root helper must never briefly publish a world-readable ledger. A
+        // failed create must also report the underlying reason (e.g. ENOSPC).
+        let descriptor = open(temporaryURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: temporaryURL.path])
         }
 
         do {
-            let handle = try FileHandle(forWritingTo: temporaryURL)
-            do {
-                try handle.write(contentsOf: data)
-                try handle.synchronize()
-                try handle.close()
-            } catch {
-                try? handle.close()
-                throw error
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            try handle.write(contentsOf: data)
+            if let existingMode, fchmod(descriptor, mode_t(existingMode.uint16Value)) != 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: temporaryURL.path])
             }
-
-            if let existingMode {
-                _ = chmod(temporaryURL.path, mode_t(existingMode.uint16Value))
-            }
+            try handle.synchronize()
+            try handle.close()
+            try verify()
             guard rename(temporaryURL.path, target.path) == 0 else {
                 throw NSError(
                     domain: NSPOSIXErrorDomain,

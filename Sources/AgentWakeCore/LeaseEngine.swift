@@ -440,6 +440,23 @@ public final class LeaseEngine {
         }
     }
 
+    /// Disconnected hooks won't send stops. A separate, explicit hold on
+    /// the process still ends on exit unless the entire agent is disabled.
+    func stopMonitoring(_ agent: AgentKind, includingManualHolds: Bool = true) {
+        sessions.removeAll { $0.agent == agent && (includingManualHolds || $0.origin == .hooks) }
+        lastEventAtByAgent[agent] = nil
+    }
+
+    func releaseProcessHolds(at now: Date) {
+        for index in sessions.indices where sessions[index].holdWhileOpen {
+            sessions[index].holdWhileOpen = false
+            if !sessions[index].hasOpenWork {
+                sessions[index].lastCloseAt = now
+                sessions[index].lastCloseReason = .releasedByUser
+            }
+        }
+    }
+
     public func pauseAll(until expiresAt: Date?) {
         pauseAllExpiresAt = expiresAt ?? .distantFuture
     }
@@ -558,9 +575,10 @@ public final class LeaseEngine {
     // MARK: - Reading state
 
     public func contributesToHold(_ session: SessionLease, at now: Date) -> Bool {
-        if session.holdWhileOpen {
-            return true
-        }
+        session.holdWhileOpen || hasCurrentWork(session, at: now)
+    }
+
+    private func hasCurrentWork(_ session: SessionLease, at now: Date) -> Bool {
         if session.background != nil || !session.subagents.isEmpty {
             return true
         }
@@ -608,18 +626,21 @@ public final class LeaseEngine {
             return AgentAggregateHoldState(shouldHold: false, heldSessionIDs: [], isPaused: true)
         }
 
-        let heldSessionIDs = sessions.filter { contributesToHold($0, at: now) }.map(\.id)
+        let held = sessions.filter { contributesToHold($0, at: now) }
+        let heldSessionIDs = held.map(\.id)
+        let deskIDs = Set(held.filter { $0.origin == .hooks && hasCurrentWork($0, at: now) }.map(\.id))
         let isKeepingAwake = manualKeepAwakeIsIndefinite || (manualKeepAwakeExpiresAt.map { $0 > now } ?? false)
         if isKeepingAwake {
             return AgentAggregateHoldState(
                 shouldHold: true,
                 heldSessionIDs: heldSessionIDs,
+                deskSessionIDs: deskIDs,
                 isManuallyKeepingAwake: true,
                 manualKeepAwakeExpiresAt: manualKeepAwakeIsIndefinite ? nil : manualKeepAwakeExpiresAt
             )
         }
 
-        return AgentAggregateHoldState(shouldHold: !heldSessionIDs.isEmpty, heldSessionIDs: heldSessionIDs)
+        return AgentAggregateHoldState(shouldHold: !heldSessionIDs.isEmpty, heldSessionIDs: heldSessionIDs, deskSessionIDs: deskIDs)
     }
 
     /// Processes whose exit should be reported through `processExited`.

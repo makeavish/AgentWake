@@ -189,10 +189,10 @@ tell application "System Events"
                                 set outputLines to outputLines & {"menuItem=" & menuItemName}
                                 set outputLines to outputLines & {"menuItemEnabled=" & menuItemName & "=" & (menuItemEnabled as text)}
                             end if
-                            if (menuItemName is "Settings..." or menuItemName is "Quit AgentWake" or menuItemName starts with "Keep " or menuItemName starts with "Pause " or menuItemName starts with "Resume " or menuItemName starts with "Turn On " or menuItemName starts with "Turn Off ") and menuItemEnabled then
+                            if (menuItemName is "Settings…" or menuItemName is "Quit AgentWake" or menuItemName starts with "Keep " or menuItemName starts with "Pause " or menuItemName starts with "Resume " or menuItemName is "Step Away…" or menuItemName is "End Closed-Lid Mode") and menuItemEnabled then
                                 set enabledActionItemFound to true
                             end if
-                            if menuItemName is "Settings..." then
+                            if menuItemName is "Settings…" then
                                 set settingsMenuItemFound to true
                                 perform action "AXPress" of menuItemRef
                                 set settingsMenuPressed to true
@@ -283,7 +283,7 @@ if grep -q '^statusItemFound=true$' "$EVIDENCE_DIR/accessibility-menu-bar.txt" &
 fi
 
 closed_lid_mode_copy_found=false
-if grep -Eq '^menuItem=(Lid-Closed Awake: (Off|On|Unknown|Finishing Setup)|Lid-closed sleep is disabled by another tool|Closed-Lid Mode unavailable)$' "$EVIDENCE_DIR/accessibility-menu-bar.txt"; then
+if grep -q '^menuItem=Step Away…$' "$EVIDENCE_DIR/accessibility-menu-bar.txt"; then
     closed_lid_mode_copy_found=true
 fi
 
@@ -291,7 +291,7 @@ settings_menu_item_found=false
 if grep -q '^settingsMenuItemFound=true$' "$EVIDENCE_DIR/accessibility-menu-bar.txt" &&
    grep -q '^settingsMenuPressed=true$' "$EVIDENCE_DIR/accessibility-menu-bar.txt" &&
    grep -q '^enabledActionItemFound=true$' "$EVIDENCE_DIR/accessibility-menu-bar.txt" &&
-   grep -q '^menuItemEnabled=Settings...=true$' "$EVIDENCE_DIR/accessibility-menu-bar.txt"; then
+   grep -q '^menuItemEnabled=Settings…=true$' "$EVIDENCE_DIR/accessibility-menu-bar.txt"; then
     settings_menu_item_found=true
 fi
 
@@ -334,7 +334,7 @@ cat >"$OUTPUT_DIR/README.md" <<'EOF'
 
 This package captures live local evidence that the staged AgentWake app bundle
 launches, the CLI can reach it, and macOS Accessibility exposes an AgentWake menu
-bar item with the current `Closed-Lid Mode` product copy/status. It also
+bar item with the current status and `Step Away…` command. It also
 opens the menu bar Settings item and verifies that CoreGraphics reports an onscreen,
 non-empty `AgentWake Settings` window for the staged app process.
 

@@ -1,197 +1,88 @@
-# AgentWake
+<div align="center">
 
-Close the lid. The agent keeps running.
+<img src="docs/assets/icon.png" width="84" alt="" />
 
-AgentWake is a macOS menu bar app for long-running Claude Code and Codex work.
-It keeps the Mac awake while an agent is working and lets it sleep when the work
-is done.
+<h1>AgentWake</h1>
 
-- **Automatic.** It knows a turn is in progress from the agent's own hooks. You
-  do not start or stop anything.
-- **Scoped to the work.** An agent sitting idle at its prompt does not keep the
-  Mac awake. A turn that is thinking, running a tool, or running a subagent does.
-- **Lid closed, if you ask.** With Lid-Closed Awake on, the Mac stays awake with
-  the lid shut while an agent works, then sleeps about two minutes after it
-  finishes.
-- **Manual controls.** Keep the Mac awake for a set time, or pause AgentWake
-  when you want the Mac to sleep regardless.
+<p><strong>Keep your Mac awake while Claude Code or Codex works. Let it sleep when the work ends.</strong></p>
 
-## What works today
+<p>A menu bar app for local agent sessions. No account, no telemetry.<br/>
+Your display can turn off while your agent keeps going.</p>
 
-| | Claude Code | Codex |
-|---|---|---|
-| Detects work | Hooks | Hooks, once you approve them in Codex with `/hooks` |
-| Idle sleep prevented while working | Yes | Yes |
-| Lid-Closed Awake | Yes, with the helper installed | Yes, with the helper installed |
-| Subagents and background agents | Held until they finish | Held until they finish |
-| Waiting on a permission prompt | Held for 15 minutes, then released | Held for 15 minutes, then released |
+<p>
+  <a href="https://github.com/makeavish/AgentWake/releases/latest"><strong>Download for Mac</strong></a> ·
+  <a href="#first-run"><strong>Get started</strong></a> ·
+  <a href="https://github.com/makeavish/AgentWake/issues/new"><strong>Report a bug</strong></a>
+</p>
 
-Other agents are not supported yet.
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-46505b" alt="MIT license" /></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-131e28" alt="macOS 13 or later" />
+  <a href="https://github.com/makeavish/AgentWake/releases/latest"><img src="https://img.shields.io/github/v/release/makeavish/AgentWake?color=006a88&amp;label=release" alt="Latest release" /></a>
+</p>
 
-## How it decides
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/welcome-dark.png" />
+  <img src="docs/assets/welcome-light.png" width="636" alt="AgentWake’s welcome window offers a one-minute sample or a shortcut to setup." />
+</picture>
 
-A turn is a lease. It opens when you submit a prompt and closes only on a real
-end signal:
+</div>
 
-- the agent reports that it stopped, failed or was interrupted
-- the agent reports that it is idle at its prompt
-- the session ends
-- the agent process exits
+## Walk away from a long task
 
-A lack of events is not an end signal. Models think for minutes without firing a
-hook, so AgentWake never ends a turn on a short timer. A turn with no hook
-events for 30 minutes is closed only if the agent's process tree has also been
-idle and has no tool still running. Every turn has a 24-hour ceiling.
+Ask Claude Code to run your test suite, start a refactor in Codex, and leave the lid open.
+AgentWake keeps your Mac awake until **both** tasks finish. You can leave the terminals open.
 
-AgentWake identifies the agent process as the ancestor that every hook run
-shares, and watches that process for exit. It does not match binary names, so it
-works however the agent was installed or wrapped.
-
-The menu counts active conversations separately. Two Codex threads sharing
-one process can finish independently. When both finish, the idle process
-appears once. **Keep Awake While This Process Is Open** keeps the Mac awake
-between turns until the process quits. A shared host can outlive a chat tab.
-
-## Lid-Closed Awake
-
-macOS sleeps when the lid closes, whatever an app asks for. The only supported
-way around that is the system-wide `pmset disablesleep` setting, which needs
-administrator rights. AgentWake installs a small helper for this, once, with one
-administrator prompt.
-
-Lid-Closed Awake is a standing switch. While it is on:
-
-- lid sleep is disabled whenever an agent is working
-- lid sleep is restored about two minutes after the last agent stops
-- the next turn disables it again
-
-The helper is the safety authority, and it does not trust the app to stay alive:
-
-- It disables lid sleep only while the app renews a 90-second lease. If the app
-  quits, crashes or hangs, the helper restores lid sleep by itself.
-- It writes the previous setting to a root-owned file before changing anything,
-  and checks the file at startup. It writes the saved setting back and keeps
-  the file until macOS confirms the change.
-- It refuses to hold when the battery is at or below your floor while
-  unplugged, and it stops after your time limit (12 hours by default).
-- If lid sleep was already disabled by another tool, it leaves that alone.
-
-The app adds two more cutoffs: critical thermal pressure from macOS, and a
-temperature reading above your cutoff three times in a row. The temperature
-cutoff applies only on Macs where the sensor's units can be verified. Copy
-Diagnostic Info in Settings shows whether yours can; where it cannot, the
-reading is shown for information and never turns the mode off.
-
-After any cutoff, Lid-Closed Awake stays off until you turn it on again. The
-limits are checked only while lid sleep is actually disabled, so leaving the
-switch on does not cost you anything while no agent is working.
-
-A closed Mac cannot cool itself well in a bag. For long runs, leave it on a hard
-surface and plugged in.
-
-### Restoring lid sleep
-
-If the menu says **Lid sleep is disabled**, AgentWake cannot confirm who
-changed the setting. Another app may need it, or a local 0.4.0 build may
-have lost its recovery record. AgentWake leaves the setting alone in either
-case.
-
-To recover from 0.4.0, open the lid and turn off Lid-Closed Awake. Check that
-no other app needs to keep the lid awake. If `pmset -g live` still shows
-`SleepDisabled 1`, run `sudo pmset disablesleep 0` in Terminal and check that
-it now shows `SleepDisabled 0`. The menu can take a minute to refresh.
-Turn Lid-Closed Awake back on to install the updated helper.
-
-### What the helper can and cannot do
-
-AgentWake is not signed with an Apple Developer ID, so the helper cannot verify
-its caller by code signature. Instead:
-
-- It runs from a root-owned copy in `/Library/PrivilegedHelperTools`, never from
-  the app bundle, so a process running as you cannot replace it.
-- It accepts commands only from the user ID recorded when it was installed, over
-  a socket only that user can open.
-- It does one thing: set `pmset disablesleep` to 1 for a bounded time and put
-  the previous value back.
-
-Any process running as you can therefore ask the helper to keep the lid awake,
-within the limits above. It cannot ask for anything else.
-
-## Integrations
-
-AgentWake adds hooks to two files and shows you the change before it makes it:
-
-- `~/.claude/settings.json` for Claude Code. Key order and number formatting in
-  the rest of the file are preserved.
-- `~/.codex/hooks.json` for Codex. AgentWake does not edit `config.toml`, except
-  to remove the block that versions before 0.4 wrote there.
-
-The hooks run in the background, open no connection and wait for nothing. Each
-one writes a small event file and exits, so a hook cannot slow down or fail the
-agent, whether or not AgentWake is running.
-
-Codex skips new hooks until you review them. In Codex, run `/hooks`, approve
-the AgentWake entries and start a task. Look for **Last work event** in
-AgentWake Settings. After a relaunch, AgentWake waits for fresh evidence of
-work. If a task is running and the menu still says **Waiting for work**, check
-that the AgentWake hooks are enabled and approved in Codex.
-
-A backup is taken before each change, and the three most recent are kept.
-Symlinked config files are followed, not replaced.
-
-## Privacy
-
-Everything stays on your Mac. There is no telemetry and no account.
-
-A hook receives the agent's full payload, including your prompt. The adapter
-keeps only these fields and discards the rest before anything is written:
-
-- which agent, and which event
-- the session, turn and subagent identifiers
-- the process IDs of the hook's ancestors
-- a salted hash of the working directory
-- how many background tasks were running when a turn ended
-
-Prompts, tool names, tool input and output, file paths, transcript paths and
-model names are never stored.
+- **Follow each conversation.** Two tasks sharing a process can finish independently. Open the moon in the menu bar to see what’s still running.
+- **Catch a question.** When an agent asks for input, AgentWake gives you 15 minutes to respond. Enable local notifications in Settings to see when an agent needs you.
+- **Use a timer instead.** Choose **Keep Awake For** without connecting either agent.
+- **Take your Mac with you.** Use **Step Away** to pause AgentWake, end its timers and check the lid setting. Your agents keep running until macOS sleeps or they finish.
 
 ## Install
 
-Download the latest ZIP from
-[GitHub Releases](https://github.com/makeavish/AgentWake/releases/latest),
-unzip it, and move `AgentWake.app` to `/Applications`.
+1. [Download the latest ZIP](https://github.com/makeavish/AgentWake/releases/latest) for Apple silicon and macOS 13 or later.
+2. Unzip it, move **AgentWake.app** to **Applications**, then open it. The hooks use the app’s location.
+3. The release is ad-hoc signed and hasn’t been notarized by Apple. If macOS blocks it, verify the download and follow [Apple’s instructions for opening an app you trust](https://support.apple.com/guide/mac-help/mh40616/mac).
 
-Releases are ad-hoc signed and not notarized, so macOS blocks the first launch.
-Right-click the app and choose Open. Turning on Lid-Closed Awake asks for an
-administrator password once, to install the helper.
+### First run
 
-Uninstall from Settings. It restores lid sleep, removes the hooks and the
-helper, and moves the app to Trash. If any step fails, it stops and keeps the
-app so you can try again.
+Choose **Try a Sample Run** to see the moon change for one minute. It makes a real request to prevent idle sleep with the lid open. You can end it early. It leaves your agent files alone.
 
-## Command line
+1. Select Claude Code, Codex, or both. **Review Changes** shows the files and commands before anything is written.
+2. Connect your selection. In a new local session, check `/hooks`. In Codex, approve only the AgentWake entries that match the preview.
+3. Run a short task in each agent. AgentWake checks for the start and finish of the same turn. **Finish Later** leaves a shortcut in the menu bar.
 
-```sh
-agentwake status
-agentwake list
-agentwake pause 30m
-agentwake release now
-agentwake closed-lid status|enable|disable
-agentwake doctor
-```
+Already using AgentWake? Your connections and automatic mode preference carry over. Open **Settings → Agents** to check files, verify a connection, or disconnect one agent.
 
-## Development
+## Working with the lid closed
+
+Keep the lid open for normal use. For a plugged-in Mac on a hard, ventilated surface, **Step Away → Leave on desk** lets you request a deadline for the conversations already running. This optional mode needs an administrator-approved helper.
+
+Wait for **Lid sleep is off** and a fresh check time before closing the lid. The cyan moon confirms the macOS setting. Other hardware and power conditions can still interrupt a task. Unplugging, a safety limit, or the end of work can end the request early.
+
+[Desk sessions, automatic mode and lid sleep recovery](docs/user-guide.md#closed-lid-mode)
+
+## Privacy
+
+The app and its hooks run locally. The adapter receives the full hook payload, discards prompts, tool input and output, and saves a small event with identifiers and timing. The recent activity list clears when you quit. Local settings, logs, backups and pending events have separate lifetimes.
+
+[What’s stored on your Mac](docs/user-guide.md#local-data) · [Helper permissions](docs/user-guide.md#helper-permissions) · [Uninstall](docs/user-guide.md#uninstall)
+
+## Under the hood
+
+AgentWake is a native SwiftUI and AppKit app. Local hooks report work and macOS power assertions prevent idle sleep. The optional helper manages a short, renewable lease on the system lid setting.
 
 ```sh
 swift build
 scripts/test.sh
 ```
 
-`scripts/test.sh` runs the test suite. See
-[docs/architecture.md](docs/architecture.md) for how the parts fit together and
-[docs/development.md](docs/development.md) for running a development copy
-without touching your real configuration.
+[Development setup](docs/development.md) · [How work is detected](docs/architecture.md) · [Command line](docs/user-guide.md#command-line) · [Changelog](CHANGELOG.md)
 
-## License
+## Reporting a problem
 
-MIT
+[Open an issue](https://github.com/makeavish/AgentWake/issues/new) with your macOS version, agent, and what the moon showed. **Settings → Support → Preview** lets you inspect a report before sharing it. Keep prompts and raw logs private.
+
+Contributions are welcome. Please include a test for changes to sleep or hook behavior.
+
+[MIT license](LICENSE)

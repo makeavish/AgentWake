@@ -97,7 +97,8 @@ public final class LidHelperSocketServer: @unchecked Sendable {
                 return
             }
             UnixSocketIO.configure(client, timeoutSeconds: timeoutSeconds)
-            serve(client)
+            // This is a long-lived Foundation thread without a run loop.
+            autoreleasepool { serve(client) }
             close(client)
         }
     }

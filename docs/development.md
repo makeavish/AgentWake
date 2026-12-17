@@ -13,14 +13,14 @@ AgentWake is a native macOS menu bar app built with SwiftPM.
 ./script/build_and_run.sh
 ```
 
-This builds `AgentWake` and `AgentWakeHookAdapter`, stages
+This builds the app and hook adapter, stages
 `dist/AgentWake.app`, and opens it as a real app bundle. Prefer this path for
 menu bar, Settings, launch-at-login, and prompt behavior. Direct
 `swift run AgentWake` runs the executable without the normal bundle context and
 is only useful for narrow smoke/debug work.
 
 The app starts as an accessory menu bar process. Normal sleep protection does
-not require admin privileges. Lid-Closed Awake can prompt for administrator
+not require admin privileges. Closed-Lid Mode can prompt for administrator
 approval because it changes `pmset disablesleep`.
 
 ## Check
@@ -50,8 +50,8 @@ AGENTWAKE_APP_SUPPORT_DIR=/tmp/agentwake-dev swift run AgentWake
 
 With that variable set, the app, CLI and hook adapter use the given directory,
 the app does not install hooks into `~/.claude` or `~/.codex`, and it can run
-alongside an installed copy. It still talks to the real helper if one is
-installed, so leave Lid-Closed Awake off in a development copy.
+alongside an installed copy. The development app disconnects from the privileged
+helper. Open-lid samples and timers still make real, temporary power requests.
 
 To send it events, run the adapter by hand with the same variable:
 
@@ -70,20 +70,12 @@ AgentWake stores local state under `~/Library/Application Support/AgentWake/`:
 - `run/hook-token` is a per-launch adapter token and is removed when the control server stops.
 - `cwd-hash-salt` is an app-local salt used to HMAC agent cwd values before they reach the state machine.
 
-User-facing Settings currently manage launch-at-login preference, per-agent
-enablement, manual Mac Active duration, pause duration, and Lid-Closed Awake
-safety thresholds. The safety settings are persisted in `settings.json`; battery
-floor, direct IOReport temperature cutoff, and provider fail-closed states are
-enforced by the runtime release-only safety monitor.
+Settings covers launch at login, input alerts, connections, closed-lid limits
+and support. The menu has timers and pause controls. The automatic preference
+and helper recovery record are separate from onboarding state.
 
-Removing an agent hook records an auto-install suppression in `settings.json` so
-AgentWake does not silently reinstall a hook the user removed. The app uninstall
-sheet has an optional fresh-install cleanup checkbox, and the CLI has
-`agentwake uninstall --remove-integrations --remove-settings`, to clear that
-saved suppression before reinstall testing.
-
-Pre-release AgentWake state under `~/Library/Application Support/AgentWake/` is
-not migrated. The integration patchers only recognize and remove current
-AgentWake-owned Claude Code and Codex CLI hooks.
+Startup leaves agent configuration untouched. Disconnecting an agent records a
+suppression. The uninstall sheet can also clear saved settings. Use the
+[guide](user-guide.md) for the current setup and recovery steps.
 
 Config exports exclude logs, runtime tokens, helper ownership state, integration status paths, cwd hashes, and hook payloads. Custom executable paths can still reveal local machine details, so exported config should be shared carefully.

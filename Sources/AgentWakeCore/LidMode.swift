@@ -104,6 +104,7 @@ public enum ClosedLidModeError: Error, Equatable, LocalizedError {
 /// Why Lid-Closed Awake turned itself off. It stays off until the user turns it on again.
 public enum LidCutoffReason: String, Codable, Equatable, Sendable {
     case battery
+    case externalPower
     case thermalPressure
     case temperature
     case timeLimit
@@ -112,6 +113,8 @@ public enum LidCutoffReason: String, Codable, Equatable, Sendable {
         switch self {
         case .battery:
             "the battery reached the floor you set"
+        case .externalPower:
+            "external power was disconnected or could not be confirmed"
         case .thermalPressure:
             "macOS reported critical thermal pressure"
         case .temperature:
@@ -143,6 +146,36 @@ public enum ClosedLidStatus: Equatable, Sendable {
             true
         case .off, .heldByOther, .cutoff, .unknown:
             false
+        }
+    }
+}
+
+/// UI reads these values together, without doing IPC. A lease and a fresh
+/// readback are both required before showing the illuminated status.
+public struct LidObservation: Equatable, Sendable {
+    public var status: ClosedLidStatus
+    public var automatic: Bool
+    public var deskDeadline: Date?
+    public var checkedAt: Date?
+    public var value: Int?
+    public var leaseExpiresAt: Date?
+    public var restoring: Bool
+    public var settlingUntil: Date?
+    /// In-memory only. These IDs are never written to the helper ledger.
+    public var deskSessions: Set<UUID> = []
+
+    public func verifiedHold(at time: Date) -> Bool {
+        guard status == .active, !restoring, value == 1, let checkedAt, let leaseExpiresAt,
+              checkedAt <= time, time.timeIntervalSince(checkedAt) <= 30, time < leaseExpiresAt,
+              time < (deskDeadline ?? .distantFuture) else { return false }
+        return automatic || deskDeadline != nil
+    }
+
+    public var needsAttention: Bool {
+        if restoring { return true }
+        switch status {
+        case .unknown, .heldByOther, .cutoff, .needsHelper: return true
+        default: return false
         }
     }
 }
@@ -185,6 +218,21 @@ public final class ClosedLidModeController: @unchecked Sendable {
     private let safetyProvider: () -> SafetySettings
     private let now: () -> Date
     private let lock = NSLock()
+    // Serialize state-changing IPC and replies, never UI reads. Reconciliation
+    // can itself need to disarm on a cutoff.
+    private let operations = NSRecursiveLock()
+    private struct Desk {
+        let id: UUID
+        let deadline: Date
+        let sessions: Set<UUID>
+    }
+    private var desk: Desk?
+    private var checkedAt: Date?
+    private var checkedValue: Int?
+    private var leaseExpiresAt: Date?
+    private var settlingUntil: Date?
+    private var restoreUnconfirmed = false
+    private var pendingDisarmSave = false
 
     private var persisted: PersistedState
     private var helperHolding = false
@@ -226,7 +274,18 @@ public final class ClosedLidModeController: @unchecked Sendable {
     // MARK: - Reading state (no I/O)
 
     public var isArmed: Bool {
-        lock.withLock { persisted.armed }
+        lock.withLock { persisted.armed || desk != nil }
+    }
+
+    public var observation: LidObservation {
+        lock.withLock {
+            LidObservation(
+                status: statusLocked(), automatic: persisted.armed, deskDeadline: desk?.deadline,
+                checkedAt: checkedAt, value: checkedValue, leaseExpiresAt: leaseExpiresAt,
+                restoring: pendingDisarmSave || restoreUnconfirmed || (helperHolding && !persisted.armed && desk == nil),
+                settlingUntil: settlingUntil, deskSessions: desk?.sessions ?? []
+            )
+        }
     }
 
     /// Whether the helper is holding lid sleep off for AgentWake right now.
@@ -234,28 +293,12 @@ public final class ClosedLidModeController: @unchecked Sendable {
         lock.withLock { helperHolding }
     }
 
-    public func status() -> ClosedLidStatus {
-        lock.withLock {
-            if persisted.armed {
-                if needsHelper {
-                    return .needsHelper
-                }
-                if heldByOther {
-                    return .heldByOther
-                }
-                if let lastError {
-                    return .unknown(reason: lastError)
-                }
-                return helperHolding ? .active : .armedIdle
-            }
-            if helperHolding {
-                return .active
-            }
-            if let reason = persisted.cutoffReason {
-                return .cutoff(reason)
-            }
-            if legacyRestoreValue != nil {
-                return .unknown(reason: "an earlier version of AgentWake left lid sleep disabled. Choose Turn On, or reopen AgentWake, and approve the prompt to restore it.")
+    public func status() -> ClosedLidStatus { lock.withLock { statusLocked() } }
+
+    private func statusLocked() -> ClosedLidStatus {
+        if persisted.armed || desk != nil {
+            if needsHelper {
+                return .needsHelper
             }
             if heldByOther {
                 return .heldByOther
@@ -263,20 +306,38 @@ public final class ClosedLidModeController: @unchecked Sendable {
             if let lastError {
                 return .unknown(reason: lastError)
             }
-            return .off
+            return helperHolding ? .active : .armedIdle
         }
+        if helperHolding {
+            return .active
+        }
+        if legacyRestoreValue != nil {
+            return .unknown(reason: "an earlier version of AgentWake left lid sleep disabled. Choose Turn On, or reopen AgentWake, and approve the prompt to restore it.")
+        }
+        if heldByOther {
+            return .heldByOther
+        }
+        if let lastError {
+            return .unknown(reason: lastError)
+        }
+        if let reason = persisted.cutoffReason { return .cutoff(reason) }
+        return .off
     }
 
     public func statusMessage() -> String {
-        switch status() {
+        let reading = observation
+        if reading.restoring { return "Lid sleep restoration is unconfirmed. Keep the lid open and check again." }
+        switch reading.status {
         case .off:
             return "Lid-Closed Awake is off."
         case .armedIdle:
-            return "Lid-Closed Awake is on. No agent is working, so the Mac sleeps normally when you close the lid."
+            return "Automatic mode is on. The next agent turn can disable lid sleep."
         case .active:
-            return isArmed
-                ? "Lid-Closed Awake is on and an agent is working. The Mac stays awake with the lid closed."
-                : "Lid-Closed Awake is turning off. Restoring lid sleep."
+            guard reading.verifiedHold(at: now()), let date = reading.checkedAt else {
+                return "Keep the lid open. Waiting for a fresh check of the lid sleep setting."
+            }
+            let mode = reading.deskDeadline.map { "Desk session until \($0.formatted())." } ?? "Automatic mode."
+            return "Lid sleep is off. Checked \(date.formatted()). \(mode)"
         case .heldByOther:
             return "Lid sleep is disabled. AgentWake cannot confirm who changed it, so it left the setting alone."
         case .needsHelper:
@@ -306,7 +367,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
             legacyRestoreValue = nil
             heldByOther = false
         }
-        save()
+        try? save()
         return nil
     }
 
@@ -315,6 +376,11 @@ public final class ClosedLidModeController: @unchecked Sendable {
     /// Turns the mode on. Throws `helperNeeded` if the helper must be installed first.
     @discardableResult
     public func arm() throws -> String {
+        operations.lock()
+        defer { operations.unlock() }
+        guard lock.withLock({ desk == nil }) else {
+            throw ClosedLidModeError.pmsetFailed("End the desk session before turning on automatic mode.")
+        }
         let response: LidHelperResponse
         do {
             // An explicit release clears any latched time limit in the helper
@@ -333,7 +399,12 @@ public final class ClosedLidModeController: @unchecked Sendable {
             persisted = PersistedState(armed: true)
             lastHoldWantedAt = nil
         }
-        save()
+        do {
+            try save()
+        } catch {
+            lock.withLock { persisted = PersistedState(armed: false) }
+            throw error
+        }
         return statusMessage()
     }
 
@@ -341,32 +412,107 @@ public final class ClosedLidModeController: @unchecked Sendable {
     /// not be confirmed; the mode is off either way and the restore is retried.
     @discardableResult
     public func disarm(cutoff reason: LidCutoffReason? = nil) throws -> String {
+        operations.lock()
+        defer { operations.unlock() }
         lock.withLock {
+            desk = nil
+            settlingUntil = nil
             persisted = PersistedState(armed: false, cutoffReason: reason, cutoffAt: reason == nil ? nil : now())
             lastHoldWantedAt = nil
         }
-        save()
+        // A storage problem must never delay the system restore.
+        let saved = Result { try save() }
+        lock.withLock { pendingDisarmSave = (try? saved.get()) == nil }
         try releaseNow()
+        try saved.get()
         return statusMessage()
     }
 
     /// Restores lid sleep without changing whether the mode is on. For app quit.
     /// Does nothing unless the helper is holding for us.
     public func shutdown() throws {
-        guard lock.withLock({ helperHolding }) else {
+        operations.lock()
+        defer { operations.unlock() }
+        guard lock.withLock({ helperHolding || restoreUnconfirmed }) else {
             return
         }
         try releaseNow()
     }
 
+    /// A one-off request is never armed on disk. The helper also checks power
+    /// and the original deadline independently, even if the app stops running.
+    public func startDeskSession(until deadline: Date, sessions: Set<UUID>) throws {
+        operations.lock()
+        defer { operations.unlock() }
+        guard !isArmed, !sessions.isEmpty, !observation.restoring, deadline > now(),
+              deadline.timeIntervalSince(now()) <= Double(safetyProvider().maxLidClosedHours) * 3600 else {
+            throw ClosedLidModeError.pmsetFailed("Check the time limit, automatic mode and current agent work.")
+        }
+        let request = Desk(id: UUID(), deadline: deadline, sessions: sessions)
+        // Clear the previous time-limit latch. Never take over an unowned setting.
+        let response = try helper.send(LidHelperRequest(command: .release))
+        try recordRelease(response)
+        guard response.sleepDisabled == 0 else {
+            throw ClosedLidModeError.pmsetFailed("Couldn’t confirm normal lid sleep. Keep the lid open.")
+        }
+        lock.withLock { persisted = PersistedState(armed: false) }
+        try save()
+        lock.withLock {
+            desk = request
+            lastHoldWantedAt = now()
+        }
+        renew(beginDesk: true)
+        guard observation.verifiedHold(at: now()) else {
+            let failure = observation.status == .off
+                ? "The helper didn’t confirm the desk session. Keep the lid open and try again."
+                : statusMessage()
+            if isArmed { _ = try? disarm() }
+            throw ClosedLidModeError.pmsetFailed(failure)
+        }
+    }
+
+    public func checkNow() {
+        operations.lock()
+        defer { operations.unlock() }
+        if lock.withLock({ pendingDisarmSave }) { try? save() }
+        if observation.restoring {
+            try? releaseNow()
+        } else if !isAgentWakeOwnedEnabled() {
+            lock.withLock { lastOtherCheckAt = nil }
+            refreshHeldByOther()
+        }
+    }
+
+    public func reconcile(hold: AgentAggregateHoldState) {
+        operations.lock()
+        defer { operations.unlock() }
+        if hold.isPaused || hold.isSafetyCutoffActive {
+            if isArmed { _ = try? disarm() }
+            reconcile(shouldHold: false, releaseImmediately: true)
+            return
+        }
+        let allowed = lock.withLock { desk?.sessions }
+        let work = allowed.map { !$0.isDisjoint(with: hold.deskSessionIDs) } ?? !hold.heldSessionIDs.isEmpty
+        // Manual timers protect open-lid use only.
+        reconcile(shouldHold: hold.shouldHold && work)
+    }
+
     /// Keeps the helper's lease in step with whether anything is working.
     /// Call every few seconds and whenever the hold changes.
     public func reconcile(shouldHold: Bool, releaseImmediately: Bool = false) {
+        operations.lock()
+        defer { operations.unlock() }
         let timestamp = now()
-        let (armed, holding, wantedAt) = lock.withLock { (persisted.armed, helperHolding, lastHoldWantedAt) }
-
+        let (armed, holding, wantedAt, trip) = lock.withLock {
+            (persisted.armed || desk != nil, helperHolding, lastHoldWantedAt, desk)
+        }
+        if let trip, trip.deadline <= timestamp {
+            _ = try? disarm(cutoff: .timeLimit)
+            return
+        }
         guard armed else {
-            if holding {
+            if lock.withLock({ pendingDisarmSave }) { try? save() }
+            if holding || observation.restoring {
                 try? releaseNow()
             } else {
                 refreshHeldByOther()
@@ -375,7 +521,7 @@ public final class ClosedLidModeController: @unchecked Sendable {
         }
 
         if shouldHold {
-            lock.withLock { lastHoldWantedAt = timestamp }
+            lock.withLock { lastHoldWantedAt = timestamp; settlingUntil = nil }
             renew()
             return
         }
@@ -384,8 +530,11 @@ public final class ClosedLidModeController: @unchecked Sendable {
         let inSettle = !releaseImmediately
             && (wantedAt.map { timestamp.timeIntervalSince($0) < Self.releaseSettleSeconds } ?? false)
         if holding, inSettle {
+            lock.withLock { settlingUntil = wantedAt?.addingTimeInterval(Self.releaseSettleSeconds) }
             renew()
-        } else if holding {
+        } else if trip != nil {
+            _ = try? disarm()
+        } else if holding || observation.restoring {
             try? releaseNow()
         } else {
             refreshHeldByOther()
@@ -394,13 +543,16 @@ public final class ClosedLidModeController: @unchecked Sendable {
 
     // MARK: - Helper traffic
 
-    private func renew() {
+    private func renew(beginDesk: Bool = false) {
+        let trip = lock.withLock { desk }
         let safety = safetyProvider()
         let request = LidHelperRequest(
-            command: .hold,
+            command: trip == nil ? .hold : (beginDesk ? .beginDesk : .renewDesk),
             ttlSeconds: Self.leaseSeconds,
             batteryFloorPercent: safety.batteryFloorPercent,
-            maxSeconds: Double(safety.maxLidClosedHours) * 3600
+            maxSeconds: Double(safety.maxLidClosedHours) * 3600,
+            deskID: trip?.id,
+            deadline: trip?.deadline
         )
 
         // An armed switch survives an app upgrade without going through
@@ -411,8 +563,12 @@ public final class ClosedLidModeController: @unchecked Sendable {
         }
         do {
             let response = try helper.send(request)
-            if response.ok {
+            if response.ok, response.holding, response.sleepDisabled == 1 {
                 lock.withLock {
+                    checkedAt = now()
+                    checkedValue = 1
+                    leaseExpiresAt = response.expiresAt
+                    restoreUnconfirmed = false
                     helperHolding = response.holding
                     needsHelper = false
                     heldByOther = false
@@ -422,6 +578,9 @@ public final class ClosedLidModeController: @unchecked Sendable {
             }
 
             lock.withLock {
+                checkedValue = nil
+                checkedAt = nil
+                leaseExpiresAt = nil
                 helperHolding = response.holding
                 needsHelper = false
                 heldByOther = response.refusal == .heldByOther
@@ -432,17 +591,32 @@ public final class ClosedLidModeController: @unchecked Sendable {
                 _ = try? disarm(cutoff: .battery)
             case .timeLimit:
                 _ = try? disarm(cutoff: .timeLimit)
+            case .externalPower:
+                _ = try? disarm(cutoff: .externalPower)
+            case .powerCommandFailed where trip == nil:
+                // A 0.4.x helper can refuse a renewal while still owning
+                // the previous setting. Explicitly request restoration.
+                if response.holding {
+                    try? releaseNow()
+                    lock.withLock {
+                        if !restoreUnconfirmed { lastError = response.message }
+                    }
+                }
             default:
-                break
-            }
-        } catch is AgentWakeHelperError {
-            lock.withLock {
-                needsHelper = true
-                // The helper lets the lease lapse by itself when it stops hearing from us.
-                helperHolding = false
+                if trip != nil { _ = try? disarm() }
             }
         } catch {
-            lock.withLock { lastError = error.localizedDescription }
+            if trip != nil { _ = try? disarm(); return }
+            lock.withLock {
+                // The command may have reached the helper even if its reply
+                // didn't reach us. Never reuse an old positive reading.
+                restoreUnconfirmed = true
+                checkedAt = nil
+                checkedValue = nil
+                leaseExpiresAt = nil
+                needsHelper = error is AgentWakeHelperError
+                lastError = error.localizedDescription
+            }
         }
     }
 
@@ -451,31 +625,51 @@ public final class ClosedLidModeController: @unchecked Sendable {
             let response = try helper.send(LidHelperRequest(command: .release))
             try recordRelease(response)
         } catch AgentWakeHelperError.notInstalled {
-            // No helper, so nothing of ours can be applied.
-            lock.withLock {
+            // A vanished socket is not evidence of restoration.
+            let value = try? readDisablesleep()
+            let pending = lock.withLock {
+                checkedValue = value
+                checkedAt = value == nil ? nil : now()
+                restoreUnconfirmed = (helperHolding || restoreUnconfirmed) && value != 0
                 helperHolding = false
+                heldByOther = value == 1 && !restoreUnconfirmed
+                lastError = value == nil ? "No lid sleep reading." : nil
+                return restoreUnconfirmed
             }
+            if pending { throw ClosedLidModeError.releaseFailed("The helper isn’t responding.") }
         } catch let error as ClosedLidModeError {
             throw error
         } catch {
-            lock.withLock { lastError = error.localizedDescription }
+            lock.withLock {
+                lastError = error.localizedDescription
+                restoreUnconfirmed = true
+                checkedValue = nil
+            }
             throw ClosedLidModeError.releaseFailed(error.localizedDescription)
         }
     }
 
     private func recordRelease(_ response: LidHelperResponse) throws {
-        lock.withLock {
+        let uncertain = lock.withLock {
+            let owed = helperHolding || restoreUnconfirmed
             helperHolding = response.holding
             needsHelper = false
+            checkedValue = response.sleepDisabled
+            checkedAt = response.sleepDisabled == nil ? nil : now()
+            leaseExpiresAt = nil
+            settlingUntil = nil
+            restoreUnconfirmed = !response.ok || response.holding || (owed && response.sleepDisabled == nil)
             heldByOther = !response.holding && response.sleepDisabled == 1
             if !response.ok || response.holding {
                 lastError = response.message
             } else {
                 lastError = response.sleepDisabled == nil ? "macOS did not report the SleepDisabled setting." : nil
             }
+            return restoreUnconfirmed
         }
-        guard response.ok, !response.holding else {
-            throw ClosedLidModeError.releaseFailed(response.message)
+        if uncertain {
+            let reason = response.ok && !response.holding ? "macOS did not confirm the setting." : response.message
+            throw ClosedLidModeError.releaseFailed(reason)
         }
     }
 
@@ -499,28 +693,31 @@ public final class ClosedLidModeController: @unchecked Sendable {
         do {
             let value = try readDisablesleep()
             lock.withLock {
+                checkedValue = value
+                checkedAt = now()
                 heldByOther = value == 1 && !helperHolding
                 lastError = nil
             }
         } catch {
             lock.withLock {
+                checkedValue = nil
+                checkedAt = nil
                 heldByOther = false
                 lastError = error.localizedDescription
             }
         }
     }
 
-    private func save() {
+    private func save() throws {
         // 0.3's record lives in this file. It is the only note that lid sleep
         // is still owed a restore, so it is not overwritten until that is done.
         guard lock.withLock({ legacyRestoreValue == nil }) else {
             return
         }
         let state = lock.withLock { persisted }
-        guard let data = try? JSONEncoder().encode(state) else {
-            return
-        }
-        try? AtomicFileWriter.write(data, to: paths.closedLidModeStateURL)
+        let data = try JSONEncoder().encode(state)
+        try AtomicFileWriter.write(data, to: paths.closedLidModeStateURL)
+        lock.withLock { pendingDisarmSave = false }
     }
 }
 
@@ -708,7 +905,8 @@ public final class ClosedLidSafetyMonitor: AppLifecycleComponent, @unchecked Sen
     /// Runs one pass soon without blocking the caller.
     public func evaluateSoon() {
         queue.async { [weak self] in
-            self?.evaluateOnQueue()
+            guard let self, self.storedRunState == .started else { return }
+            self.evaluateOnQueue()
         }
     }
 
@@ -718,10 +916,13 @@ public final class ClosedLidSafetyMonitor: AppLifecycleComponent, @unchecked Sen
         // The limits guard a Mac that is being kept awake with its lid shut. They
         // apply only while that is happening or about to: an idle switch is not
         // turned off because the battery ran low during ordinary use.
-        let inEffect = controller.isArmed && (hold.shouldHold || controller.isAgentWakeOwnedEnabled())
+        let agentWork = hold.shouldHold && !hold.heldSessionIDs.isEmpty
+        let inEffect = controller.isArmed && (agentWork || controller.isAgentWakeOwnedEnabled())
         if inEffect {
             let settings = settingsProvider().safety
-            if let reason = evaluator.evaluate(inputProvider(now()), settings: settings) {
+            let input = inputProvider(now())
+            let lostPower = controller.observation.deskDeadline != nil && input.isOnBattery != false
+            if let reason = lostPower ? .externalPower : evaluator.evaluate(input, settings: settings) {
                 let outcome: String
                 do {
                     outcome = try controller.disarm(cutoff: reason)
@@ -740,7 +941,7 @@ public final class ClosedLidSafetyMonitor: AppLifecycleComponent, @unchecked Sen
         }
 
         // A pause is the user asking for sleep now, so it skips the settle period.
-        controller.reconcile(shouldHold: hold.shouldHold, releaseImmediately: hold.isPaused)
+        controller.reconcile(hold: hold)
 
         let status = controller.status()
         if status != lastStatus {

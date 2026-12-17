@@ -47,6 +47,20 @@ promises to the agents and to the user's files:
   never defines it twice, and leaves the rest of the file byte for byte.
 - Writes follow symlinks, keep permissions, and keep three backups.
 
+## Onboarding and desk sessions
+
+The setup tests use temporary agent directories. They cover unchanged
+upgrades, selection, preview invalidation, symlink changes and backups.
+The adapter contract runs both reviewed commands against temporary files and
+checks that verification survives a settings reload. A start alone, a stop
+from another turn and a legacy completion are insufficient.
+
+The desk tests use a simulated power backend and clock with the real helper
+protocol. They cover no power reading, loss of power, a failed restore across a
+helper restart, stale leases, fixed deadlines, mismatched IDs, manual timers,
+unrelated sessions and timed pause. The application smoke test uses an
+isolated directory with a disconnected helper.
+
 ## What the tests cannot show
 
 These need a real Mac and, for some, an administrator password.
@@ -105,7 +119,7 @@ scripts/app-ui-smoke.sh \
 
 The smoke opens the staged app bundle, verifies the CLI can reach it, captures
 the `AgentWake` status item and menu copy from the accessibility tree, presses
-the `Settings...` menu item, and verifies that CoreGraphics reports an onscreen
+the `Settings…` menu item, and verifies that CoreGraphics reports an onscreen
 `AgentWake Settings` window for the staged app process. This is still a local UI
 smoke, not a substitute for a human visual pass on the target display
 configuration.

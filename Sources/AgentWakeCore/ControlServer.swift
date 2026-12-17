@@ -346,8 +346,8 @@ public final class ControlServer: @unchecked Sendable {
 public struct DefaultControlCommandRouter: ControlCommandRouting {
     public var statusProvider: () -> String
     public var listProvider: () -> String
-    public var pauseHandler: (TimeInterval, Date) -> Void
-    public var releaseNowHandler: (Date) -> Void
+    public var pauseHandler: (TimeInterval, Date) throws -> Void
+    public var releaseNowHandler: (Date) throws -> Void
     public var protectDetectedSessionsHandler: (Date) -> String
     public var integrationsListProvider: () -> String
     public var integrationsStatusProvider: () -> String
@@ -368,8 +368,8 @@ public struct DefaultControlCommandRouter: ControlCommandRouting {
     public init(
         statusProvider: @escaping () -> String = { "AgentWake status unavailable" },
         listProvider: @escaping () -> String = { "No sessions reported" },
-        pauseHandler: @escaping (TimeInterval, Date) -> Void = { _, _ in },
-        releaseNowHandler: @escaping (Date) -> Void = { _ in },
+        pauseHandler: @escaping (TimeInterval, Date) throws -> Void = { _, _ in },
+        releaseNowHandler: @escaping (Date) throws -> Void = { _ in },
         integrationsListProvider: @escaping () -> String = { "Integrations: claude-code, codex-cli" },
         integrationsStatusProvider: @escaping () -> String = { "Integration setup pending" },
         integrationRemoveHandler: @escaping (String, Date) throws -> String = { agentID, _ in "Remove integration requested: \(agentID)" },
@@ -416,10 +416,10 @@ public struct DefaultControlCommandRouter: ControlCommandRouting {
         case .status:
             return ControlResponse(accepted: true, receiptTimestamp: receivedAt, message: statusProvider())
         case .pause(let duration):
-            pauseHandler(duration, receivedAt)
+            try pauseHandler(duration, receivedAt)
             return ControlResponse(accepted: true, receiptTimestamp: receivedAt, message: "Pause requested for \(Int(duration)) seconds")
         case .releaseNow:
-            releaseNowHandler(receivedAt)
+            try releaseNowHandler(receivedAt)
             return ControlResponse(accepted: true, receiptTimestamp: receivedAt, message: "Release requested")
         case .protectDetectedSessions:
             return ControlResponse(accepted: true, receiptTimestamp: receivedAt, message: protectDetectedSessionsHandler(receivedAt))

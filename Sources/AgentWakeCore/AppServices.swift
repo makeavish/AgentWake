@@ -23,6 +23,7 @@ public struct DisconnectedLidHelperClient: LidHelperClient {
 /// Builds the app's parts and connects them.
 public final class AgentWakeServices: @unchecked Sendable {
     public let paths: AgentWakePaths
+    public let sampleRun: SampleRun
     public let agentMonitor: AgentMonitor
     public let controlServer: ControlServerComponent
     public let assertionManager: AssertionManager
@@ -45,9 +46,11 @@ public final class AgentWakeServices: @unchecked Sendable {
         lidSafetyInputProvider: @escaping (Date) -> LidSafetyInput = ClosedLidSafetyMonitor.systemInput,
         readDisablesleep: @escaping () throws -> Int = PmsetReader.currentDisablesleep,
         paths: AgentWakePaths = .defaultPaths(),
-        autoInstallIntegrations: Bool = false
+        integrationLocations: IntegrationInstallLocations? = nil
     ) {
         self.paths = paths
+        let sample = SampleRun()
+        self.sampleRun = sample
         let logStore = logStore ?? LogStore(paths: paths)
         self.logStore = logStore
         let settingsStore = settingsStore ?? SettingsStore(paths: paths, logStore: logStore)
@@ -56,8 +59,7 @@ public final class AgentWakeServices: @unchecked Sendable {
         let integrationManager = integrationManager ?? IntegrationManager(
             settingsStore: settingsStore,
             logStore: logStore,
-            autoInstallOnStart: autoInstallIntegrations,
-            installLocations: autoInstallIntegrations ? .defaultLocations() : nil
+            installLocations: integrationLocations
         )
         self.integrationManager = integrationManager
 
@@ -79,7 +81,7 @@ public final class AgentWakeServices: @unchecked Sendable {
         let lidController = ClosedLidModeController(
             paths: paths,
             helper: helperClient,
-            helperInstallState: helperManager.installState,
+            helperInstallState: helperManager.automaticInstallState,
             readDisablesleep: readDisablesleep,
             safetyProvider: { settingsStore.settings.safety }
         )
@@ -103,12 +105,18 @@ public final class AgentWakeServices: @unchecked Sendable {
         agentMonitor.onEventDelivered = { [weak integrationManager] agent, date in
             integrationManager?.noteEventDelivered(agent: agent, at: date)
         }
+        agentMonitor.onVerifiedTurn = { [weak integrationManager] agent, installedAt, completedAt in
+            integrationManager?.noteVerifiedTurn(agent: agent, installedAt: installedAt, completedAt: completedAt)
+        }
         integrationManager.lastEventProvider = { [weak agentMonitor] agent in
             agentMonitor?.lastEventAt(for: agent)
         }
 
         let enableLidMode: () throws -> String = {
-            try Self.enableClosedLidMode(controller: lidController, helperManager: helperManager, safetyMonitor: safetyMonitor)
+            guard !agentMonitor.aggregateHoldState.isPaused else {
+                throw ClosedLidModeError.pmsetFailed("Resume AgentWake before enabling automatic mode.")
+            }
+            return try Self.enableClosedLidMode(controller: lidController, helperManager: helperManager, safetyMonitor: safetyMonitor)
         }
         let disableLidMode: () throws -> String = {
             try Self.disableClosedLidMode(controller: lidController, helperManager: helperManager, safetyMonitor: safetyMonitor)
@@ -129,8 +137,15 @@ public final class AgentWakeServices: @unchecked Sendable {
         self.controlServer = controlServer ?? ControlServerComponent(
             runtimeStore: ControlRuntimeStore(paths: paths),
             router: DefaultControlCommandRouter(statusProvider: {
+                if case .running(let seconds) = sample.snapshot {
+                    return "AgentWake sample running · \(seconds)s left. Keep the lid open."
+                }
                 let hold = agentMonitor.aggregateHoldState
                 let snapshot = assertionManager.snapshot
+                if hold.isPaused || hold.isSafetyCutoffActive {
+                    return snapshot.isHolding || lidController.observation.restoring
+                        ? "AgentWake paused. Sleep restoration still needs attention." : "AgentWake paused"
+                }
                 if hold.shouldHold, !snapshot.isHolding {
                     return "AgentWake wants to keep the Mac awake but could not: \(snapshot.lastErrorDescription ?? "unknown error")"
                 }
@@ -138,17 +153,20 @@ public final class AgentWakeServices: @unchecked Sendable {
             }, listProvider: {
                 agentMonitor.sessionListMessage()
             }, pauseHandler: { duration, receivedAt in
-                // Stored the same way the menu stores it, so either can undo the other.
-                try? settingsStore.pauseSleepProtection(until: receivedAt.addingTimeInterval(duration))
-                agentMonitor.poll()
-                assertionManager.reconcile()
-                safetyMonitor.evaluateSoon()
+                try Self.pause(
+                    until: receivedAt.addingTimeInterval(duration), sample: sample, store: settingsStore,
+                    monitor: agentMonitor, assertions: assertionManager, safety: safetyMonitor, lid: lidController
+                )
             }, releaseNowHandler: { receivedAt in
+                sample.finish()
                 agentMonitor.releaseHeldSessions(at: receivedAt)
-                try? settingsStore.stopKeepingMacAwake()
+                try settingsStore.stopKeepingMacAwake()
                 agentMonitor.poll()
                 assertionManager.reconcile()
-                safetyMonitor.evaluateSoon()
+                lidController.reconcile(shouldHold: false, releaseImmediately: true)
+                if sample.snapshot.holding || assertionManager.snapshot.isHolding || lidController.observation.restoring {
+                    throw ClosedLidModeError.releaseFailed("Release is unconfirmed. Keep the lid open and check again.")
+                }
             }, integrationsListProvider: {
                 integrationManager.listMessage()
             }, integrationsStatusProvider: {
@@ -172,6 +190,7 @@ public final class AgentWakeServices: @unchecked Sendable {
             }, helperUninstallHandler: { _ in
                 // Never remove the helper while it may still be holding lid sleep off.
                 _ = try disableLidMode()
+                try Self.checkRemoval(lidController)
                 return try helperManager.unregister()
             }, closedLidStatusProvider: {
                 lidController.statusMessage()
@@ -219,6 +238,7 @@ public final class AgentWakeServices: @unchecked Sendable {
     }
 
     public func stopAll() {
+        sampleRun.finish()
         logStore.append(kind: .appStopped, message: "AgentWake stopped")
         closedLidSafetyMonitor.stop()
         do {
@@ -260,10 +280,78 @@ public final class AgentWakeServices: @unchecked Sendable {
         }
     }
 
+    public func pause(until: Date?) throws {
+        try Self.pause(
+            until: until, sample: sampleRun, store: settingsStore, monitor: agentMonitor,
+            assertions: assertionManager, safety: closedLidSafetyMonitor, lid: closedLidModeController
+        )
+    }
+
+    private static func pause(
+        until: Date?, sample: SampleRun, store: SettingsStore, monitor: AgentMonitor,
+        assertions: AssertionManager, safety: ClosedLidSafetyMonitor, lid: ClosedLidModeController
+    ) throws {
+        let result = sample.finish()
+        try store.pauseSleepProtection(until: until)
+        monitor.poll()
+        assertions.reconcile()
+        // The monitor disarms both types of closed-lid request. Even a timed
+        // pause must never re-arm the privileged mode on expiry.
+        safety.evaluateNow()
+        lid.checkNow()
+        if assertions.snapshot.isHolding || result.holding || lid.observation.restoring {
+            throw ClosedLidModeError.releaseFailed("A request still needs attention. Keep the lid open and check again.")
+        }
+    }
+
+    public func resumeWithLidOpen() throws {
+        guard !closedLidModeController.isArmed, !closedLidModeController.observation.restoring else {
+            throw ClosedLidModeError.pmsetFailed("End closed-lid mode and check the setting before resuming.")
+        }
+        try settingsStore.resumeSleepProtection()
+        agentMonitor.clearPauseAll()
+        agentMonitor.poll()
+        assertionManager.reconcile()
+        closedLidSafetyMonitor.evaluateSoon()
+    }
+
+    public func beginDeskSession(until deadline: Date, sessions: Set<UUID>) throws {
+        guard privilegedHelperManager.installState() == .ready else {
+            throw ClosedLidModeError.helperNeeded(.outdated)
+        }
+        let current = agentMonitor.deskSessions.intersection(sessions)
+        guard !current.isEmpty, assertionManager.snapshot.isHolding else {
+            throw ClosedLidModeError.pmsetFailed("Start a task in a connected agent and try again.")
+        }
+        try closedLidModeController.startDeskSession(until: deadline, sessions: current)
+        closedLidSafetyMonitor.evaluateNow()
+        guard closedLidModeController.observation.verifiedHold(at: Date()) else {
+            throw ClosedLidModeError.pmsetFailed(closedLidModeController.statusMessage())
+        }
+    }
+
+    public func removeLidHelper() throws {
+        _ = try disableClosedLidMode()
+        try Self.checkRemoval(closedLidModeController)
+        _ = try privilegedHelperManager.unregister()
+    }
+
+    private static func checkRemoval(_ controller: ClosedLidModeController) throws {
+        let state = controller.observation
+        // Only block removal if we may still owe a restore. An unrelated
+        // utility can disable lid sleep even on a Mac without our helper.
+        guard !state.restoring, !controller.isAgentWakeOwnedEnabled(), !controller.isArmed else {
+            throw ClosedLidModeError.releaseFailed("End AgentWake’s request before removing the helper.")
+        }
+    }
+
     /// Turns Lid-Closed Awake on, installing or updating the helper first if needed.
     @discardableResult
     public func enableClosedLidMode() throws -> String {
-        try Self.enableClosedLidMode(
+        guard !agentMonitor.aggregateHoldState.isPaused else {
+            throw ClosedLidModeError.pmsetFailed("Resume AgentWake before enabling automatic mode.")
+        }
+        return try Self.enableClosedLidMode(
             controller: closedLidModeController,
             helperManager: privilegedHelperManager,
             safetyMonitor: closedLidSafetyMonitor
@@ -352,7 +440,7 @@ public final class AgentWakeServices: @unchecked Sendable {
         try restoreLidSleepLeftByOlderVersion(controller: controller, helperManager: helperManager)
         // Install the helper if it is missing, and replace it if it is not the
         // build this app ships.
-        if helperManager.installState() != .ready {
+        if helperManager.automaticInstallState() != .ready {
             _ = try helperManager.repair()
         }
         _ = try controller.arm()
@@ -389,7 +477,8 @@ public final class AgentWakeServices: @unchecked Sendable {
         try step("Restoring lid sleep") {
             try restoreLidSleepLeftByOlderVersion(controller: lidController, helperManager: helperManager)
             _ = try lidController.disarm()
-            return "Lid sleep restored"
+            if removeHelper { try checkRemoval(lidController) }
+            return lidController.observation.value == 0 ? "Lid sleep restored" : lidController.statusMessage()
         }
 
         if removeIntegrations {

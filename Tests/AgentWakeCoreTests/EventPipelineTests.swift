@@ -134,6 +134,30 @@ struct EventPipelineTests {
         #expect(!monitor.aggregateHoldState.shouldHold)
     }
 
+    @Test func disconnectingHooksKeepsAnExplicitProcessHoldUntilExit() {
+        let inspector = FakeInspector()
+        let process = ProcessRef(pid: getpid(), startTime: Date(timeIntervalSince1970: 100))
+        inspector.setAlive([process])
+        var settings = AgentWakeSettings()
+        settings.integrationSuppressions[AgentKind.codexCLI.id] = .init(doNotAutoInstall: true, reason: "removed-by-user")
+        let disconnected = settings
+        let monitor = AgentMonitor(
+            snapshotProvider: FixedSnapshots([
+                ProcessSnapshot(pid: process.pid, parentPID: 1, processName: "codex", executablePath: "/opt/bin/codex", processStartTime: process.startTime)
+            ]),
+            inspector: inspector,
+            settingsProvider: { disconnected }
+        )
+        monitor.poll()
+        #expect(monitor.protectDetectedSessions(at: Date()) == 1)
+        monitor.poll()
+        #expect(monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.aggregateHoldState.deskSessionIDs.isEmpty)
+        inspector.setAlive([])
+        monitor.poll()
+        #expect(!monitor.aggregateHoldState.shouldHold)
+    }
+
     @Test func codexCompletionsDoNotVerifyWorkOrCreateOpenProcesses() throws {
         let inspector = FakeInspector()
         let host = ProcessRef(pid: ProcessInfo.processInfo.processIdentifier)

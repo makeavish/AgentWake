@@ -208,6 +208,29 @@ struct LidHelperCoreTests {
         #expect(power.value == 1, "release never touches a setting the helper did not make")
     }
 
+    @Test func aFailedLedgerRenewalReleasesImmediatelyAndNeverRestartsAnUnconfirmedRequest() {
+        let (core, power, _, ledger) = makeCore()
+        #expect(core.handle(hold(), peerUID: user).holding)
+        ledger.failSaves = true
+        power.failSets = true
+        let refused = core.handle(hold(), peerUID: user)
+        #expect(refused.refusal == .powerCommandFailed)
+        #expect(refused.holding && ledger.stored != nil)
+        power.failSets = false
+        // Even a second failed write of the pending marker cannot lose
+        // the in-memory retry or require waiting for the timer.
+        #expect(core.handle(hold(), peerUID: user).refusal == .powerCommandFailed)
+        #expect(power.value == 0 && ledger.stored == nil)
+        #expect(!core.handle(hold(), peerUID: user).holding)
+        #expect(power.value == 0)
+        ledger.failSaves = false
+        #expect(core.handle(hold(), peerUID: user).ok)
+        ledger.failSaves = true
+        let released = core.handle(hold(), peerUID: user)
+        #expect(!released.ok && !released.holding)
+        #expect(power.value == 0 && ledger.stored == nil)
+    }
+
     @Test func onlyTheInstallingUserAndRootMayCommand() {
         let (core, power, _, _) = makeCore()
         let stranger = core.handle(hold(), peerUID: 502)
@@ -290,6 +313,8 @@ struct LidHelperCoreTests {
         let ledger = LidHelperLedger(priorDisablesleep: 0, ownerUID: 501, appliedAt: Date(), expiresAt: Date(), hardDeadline: Date(), batteryFloorPercent: 15)
         try store.save(ledger)
         #expect(store.load()?.ownerUID == 501)
+        let mode = try FileManager.default.attributesOfItem(atPath: store.url.path)[.posixPermissions] as? NSNumber
+        #expect(mode?.intValue == 0o600)
 
         try Data("garbage".utf8).write(to: store.url)
         let power = FakePower()
@@ -724,6 +749,20 @@ struct LidModeTests {
         #expect(controller.status() == .heldByOther)
     }
 
+    @Test func aRefusedRenewalFromAnOlderHelperExplicitlyReleasesTheSetting() throws {
+        let (controller, helper, _, _) = try makeController()
+        try controller.arm()
+        controller.reconcile(shouldHold: true)
+        #expect(helper.systemValue == 1)
+        helper.refuseHoldWith = .powerCommandFailed
+        controller.reconcile(shouldHold: true)
+        #expect(helper.requests.last?.command == .release)
+        #expect(helper.systemValue == 0)
+        #expect(controller.observation.needsAttention)
+        #expect(!controller.isAgentWakeOwnedEnabled())
+        #expect(!controller.observation.verifiedHold(at: Date()))
+    }
+
     @Test func quittingWithNothingHeldDoesNotTouchTheHelper() throws {
         let (controller, helper, _, _) = try makeController()
         try controller.shutdown()
@@ -855,6 +894,12 @@ struct LidModeTests {
         #expect(controller.status() == .armedIdle)
         #expect(helper.systemValue == 0)
 
+        // A manual timer can hold idle sleep without using this switch.
+        hold.value = AgentAggregateHoldState(shouldHold: true, heldSessionIDs: [])
+        monitor.evaluateNow()
+        #expect(controller.status() == .armedIdle)
+        #expect(helper.systemValue == 0)
+
         // The moment it would take effect, the limits apply.
         hold.value = AgentAggregateHoldState(shouldHold: true, heldSessionIDs: [UUID()])
         monitor.evaluateNow()
@@ -875,10 +920,37 @@ struct LidModeTests {
 
         client.build = bundledHash
         #expect(manager.installState() == .ready)
+        // SHA-256 of Contents/Library/PrivilegedHelperTools/AgentWakeHelper
+        // in both the published v0.4.1 and v0.4.2 macOS ZIPs.
+        client.build = "fbc18c6f9096f295f2895e19e243817342aacc0e010cdf971d2a269c4d89b10e"
+        #expect(manager.automaticInstallState() == .ready)
+        #expect(manager.installState() == .outdated)
         client.build = "some-older-build"
+        #expect(manager.automaticInstallState() == .outdated)
         #expect(manager.installState() == .outdated, "same protocol, different binary: a fix must reach installed users")
         client.build = nil
-        #expect(manager.installState() == .ready, "a helper that reports no build is not second-guessed")
+        #expect(manager.installState() == .outdated, "a desk session requires a verified build")
+    }
+
+    @Test func aSettingOwnedByAnotherAppDoesNotPreventHelperRemovalOrUninstall() throws {
+        for fullUninstall in [true, false] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aw-remove-\(UUID())")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let helper = FakeHelper()
+            helper.systemValue = 1
+            let manager = RecordingHelperManager()
+            let services = AgentWakeServices(
+                lidHelperClient: helper, privilegedHelperManager: manager,
+                paths: AgentWakePaths(applicationSupportDirectory: directory)
+            )
+            if fullUninstall {
+                try services.uninstall(removeSettings: true)
+            } else {
+                try services.removeLidHelper()
+            }
+            #expect(manager.unregisterCount == 1)
+            #expect(helper.systemValue == 1)
+        }
     }
 
     @Test func uninstallStopsBeforeRemovingAnythingIfLidSleepCannotBeRestored() throws {
@@ -899,6 +971,8 @@ struct LidModeTests {
         services.closedLidModeController.reconcile(shouldHold: true)
         helper.failRelease = true
 
+        #expect(throws: ClosedLidModeError.self) { try services.removeLidHelper() }
+        #expect(manager.unregisterCount == 0)
         #expect(throws: UninstallFailure.self) {
             try services.uninstall(removeSettings: true)
         }
@@ -976,12 +1050,14 @@ final class FakePower: LidHelperPowerBackend {
 
 final class MemoryLedger: LidHelperLedgerStore {
     var stored: LidHelperLedger?
+    var failSaves = false
 
     func load() -> LidHelperLedger? {
         stored
     }
 
     func save(_ ledger: LidHelperLedger) throws {
+        if failSaves { throw CocoaError(.fileWriteUnknown) }
         stored = ledger
     }
 
@@ -1021,7 +1097,8 @@ final class FakeHelper: LidHelperClient, @unchecked Sendable {
                 throw error
             }
             if request.command == .hold, let refusal = refuseHoldWith {
-                return LidHelperResponse(ok: false, message: "refused", refusal: refusal, sleepDisabled: power.value)
+                let held = core.handle(LidHelperRequest(command: .status), peerUID: 501).holding
+                return LidHelperResponse(ok: false, message: "refused", refusal: refusal, sleepDisabled: power.value, holding: held)
             }
             if request.command == .release, failRelease {
                 return LidHelperResponse(ok: false, message: "pmset failed", refusal: .powerCommandFailed, holding: true)

@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.5.0 - 2026-12-17
+
+- Try a one-minute sample before connecting anything. First launch leaves
+  agent files alone. Review commands, choose agents individually, and finish
+  setup later from the menu bar.
+- Verify each connection with a complete task. Keep existing connections on
+  upgrade. Check, pause, repair or disconnect either agent in Settings.
+- See active work, time left for a reply and recent endings in a redesigned
+  menu and Activity window. Local input alerts are optional and off by default.
+- Use Step Away for a plugged-in desk session with a fixed end time. The
+  helper checks external power independently. The cyan moon appears only
+  after a fresh, successful check of the system setting.
+- Pausing ends timers and Closed-Lid Mode. Resuming or reaching the end of
+  a timed pause leaves automatic mode off until you turn it back on.
+- The 0.4.1 and 0.4.2 helper remains compatible with automatic mode. A
+  desk session requires the new helper and administrator approval. Open
+  Settings → Lid & Safety to review it.
+- If the helper can’t save a renewal, AgentWake requests restoration
+  immediately and checks the result, including with a 0.4.2 helper.
+- Preview a report without private paths or session IDs in Settings → Support.
+
 ## v0.4.2 - 2026-12-17
 
 - Codex setup now explains how to approve AgentWake in `/hooks`. The menu

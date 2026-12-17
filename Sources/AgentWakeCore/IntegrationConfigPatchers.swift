@@ -585,7 +585,11 @@ public enum IntegrationConfigWriter {
     public static let backupsToKeep = 3
 
     /// Writes the plan's data. Empty data means "delete the file".
-    public static func write(_ plan: IntegrationPatchPlan, to url: URL, fileManager: FileManager = .default) throws {
+    public static func write(
+        _ plan: IntegrationPatchPlan, to url: URL, fileManager: FileManager = .default,
+        verify: () throws -> Void = {}
+    ) throws {
+        try verify()
         // Follow a symlinked dotfile to the file it points at, so the link survives.
         let target = url.resolvingSymlinksInPath()
         let exists = fileManager.fileExists(atPath: target.path)
@@ -609,14 +613,15 @@ public enum IntegrationConfigWriter {
                 // install would replace the link with a plain file. Leave an
                 // empty document instead: `{}` for JSON, nothing for TOML.
                 let empty = url.pathExtension.lowercased() == "json" ? "{}\n" : ""
-                try AtomicFileWriter.write(Data(empty.utf8), to: target, fileManager: fileManager)
+                try AtomicFileWriter.write(Data(empty.utf8), to: target, fileManager: fileManager, verify: verify)
             } else {
+                try verify()
                 try fileManager.removeItem(at: target)
             }
             return
         }
 
-        try AtomicFileWriter.write(plan.patchedData, to: target, fileManager: fileManager)
+        try AtomicFileWriter.write(plan.patchedData, to: target, fileManager: fileManager, verify: verify)
     }
 
     /// Keeps the newest few backups of `target` and deletes the rest.

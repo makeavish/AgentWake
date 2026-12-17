@@ -26,6 +26,10 @@ public enum LidHelperCommand: String, Codable, Equatable, Sendable {
     case status
     /// Keep lid sleep disabled for the next `ttlSeconds`. Repeat to extend.
     case hold
+    // Distinct wire commands make old helpers reject a request whose AC and
+    // absolute deadline constraints they don't know how to enforce.
+    case beginDesk
+    case renewDesk
     /// Restore lid sleep now.
     case release
 }
@@ -36,19 +40,25 @@ public struct LidHelperRequest: Codable, Equatable, Sendable {
     public var ttlSeconds: Double?
     public var batteryFloorPercent: Int?
     public var maxSeconds: Double?
+    public var deskID: UUID?
+    public var deadline: Date?
 
     public init(
         protocolVersion: Int = AgentWakeHelperConstants.protocolVersion,
         command: LidHelperCommand,
         ttlSeconds: Double? = nil,
         batteryFloorPercent: Int? = nil,
-        maxSeconds: Double? = nil
+        maxSeconds: Double? = nil,
+        deskID: UUID? = nil,
+        deadline: Date? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.command = command
         self.ttlSeconds = ttlSeconds
         self.batteryFloorPercent = batteryFloorPercent
         self.maxSeconds = maxSeconds
+        self.deskID = deskID
+        self.deadline = deadline
     }
 }
 
@@ -58,6 +68,7 @@ public enum LidHelperReleaseReason: String, Codable, Equatable, Sendable {
     case leaseExpired
     case timeLimit
     case batteryFloor
+    case externalPower
 }
 
 public enum LidHelperRefusal: String, Codable, Equatable, Sendable {
@@ -66,6 +77,7 @@ public enum LidHelperRefusal: String, Codable, Equatable, Sendable {
     /// Lid sleep was already disabled without an AgentWake record. Leave it alone.
     case heldByOther
     case batteryFloor
+    case externalPower
     case timeLimit
     case powerCommandFailed
     case badRequest
@@ -125,6 +137,10 @@ public struct LidHelperLedger: Codable, Equatable, Sendable {
     public var expiresAt: Date
     public var hardDeadline: Date
     public var batteryFloorPercent: Int
+    /// Optional so that a version 2 automatic lease survives a helper update.
+    public var deskID: UUID?
+    /// If a restore fails, never resume this lease after reconnect or restart.
+    public var pendingRelease: LidHelperReleaseReason?
 
     public init(
         priorDisablesleep: Int,
@@ -132,7 +148,8 @@ public struct LidHelperLedger: Codable, Equatable, Sendable {
         appliedAt: Date,
         expiresAt: Date,
         hardDeadline: Date,
-        batteryFloorPercent: Int
+        batteryFloorPercent: Int,
+        deskID: UUID? = nil
     ) {
         self.priorDisablesleep = priorDisablesleep
         self.ownerUID = ownerUID
@@ -140,6 +157,7 @@ public struct LidHelperLedger: Codable, Equatable, Sendable {
         self.expiresAt = expiresAt
         self.hardDeadline = hardDeadline
         self.batteryFloorPercent = batteryFloorPercent
+        self.deskID = deskID
     }
 }
 
@@ -178,6 +196,7 @@ public final class LidHelperCore {
     private let now: () -> Date
     private var lastReleaseReason: LidHelperReleaseReason?
     private var lastReleaseAt: Date?
+    private var retryReason: LidHelperReleaseReason?
     /// Set when the time limit ends a hold. Further holds are refused until the
     /// app sends an explicit release, which it only does when the user turns
     /// the mode off or on again. Without this, an app that kept asking would
@@ -210,7 +229,7 @@ public final class LidHelperCore {
         switch request.command {
         case .status:
             return status(message: "Helper running")
-        case .hold:
+        case .hold, .beginDesk, .renewDesk:
             return hold(request, peerUID: peerUID)
         case .release:
             timeLimitLatched = false
@@ -235,6 +254,10 @@ public final class LidHelperCore {
             reason = .timeLimit
         } else if timestamp >= ledger.expiresAt {
             reason = .leaseExpired
+        } else if let pending = retryReason ?? ledger.pendingRelease {
+            reason = pending
+        } else if ledger.deskID != nil && backend.isOnBattery() != false {
+            reason = .externalPower
         } else if isBatteryBelowFloor(ledger.batteryFloorPercent) {
             reason = .batteryFloor
         } else {
@@ -264,14 +287,45 @@ public final class LidHelperCore {
             return refuse(.timeLimit, "The time limit for keeping the lid awake was reached. Turn Lid-Closed Awake on again to continue.")
         }
 
+        let currentLedger = ledgerStore.load()
+        if let reason = retryReason ?? currentLedger?.pendingRelease {
+            _ = tick()
+            return refuse(reason == .externalPower ? .externalPower : .powerCommandFailed,
+                          "The previous request ended. Check lid sleep before trying again.")
+        }
+        let isDesk = request.command != .hold
+        if isDesk {
+            guard let id = request.deskID, let deadline = request.deadline,
+                  deadline > timestamp, deadline.timeIntervalSince(timestamp) <= Self.maxSecondsRange.upperBound else {
+                return refuse(.badRequest, "Check the end time and start a new desk session.")
+            }
+            if request.command == .beginDesk {
+                guard currentLedger == nil else { return refuse(.badRequest, "End the existing hold first.") }
+            } else {
+                // An expired or unplugged session cannot restart on renewal.
+                guard let ledger = currentLedger, ledger.deskID == id,
+                      ledger.ownerUID == peerUID, timestamp < ledger.expiresAt else {
+                    _ = tick()
+                    let unplugged = lastReleaseReason == .externalPower
+                    return refuse(unplugged ? .externalPower : .timeLimit, "The desk session ended.")
+                }
+            }
+            guard backend.isOnBattery() == false else {
+                if currentLedger != nil { _ = release(reason: .externalPower) }
+                return refuse(.externalPower, "A desk session requires external power.")
+            }
+        } else if currentLedger?.deskID != nil {
+            return refuse(.badRequest, "An automatic hold cannot replace a desk session.")
+        }
+
         if isBatteryBelowFloor(floor) {
-            if ledgerStore.load() != nil {
+            if currentLedger != nil {
                 _ = release(reason: .batteryFloor)
             }
             return refuse(.batteryFloor, "Battery is at or below \(floor)%. Lid sleep was left on.")
         }
 
-        if var ledger = ledgerStore.load() {
+        if var ledger = currentLedger {
             guard ledger.ownerUID == peerUID || peerUID == 0 else {
                 return refuse(.notAllowed, "Lid sleep is being held for a different user.")
             }
@@ -290,7 +344,11 @@ public final class LidHelperCore {
                     try setAndVerifyDisablesleep(1)
                 }
             } catch {
-                return refuse(.powerCommandFailed, describe(error))
+                // Repeating a failed ledger write must never leave the last
+                // hold in place. Restore now, even before the old lease ends.
+                let restored = release(reason: .requested)
+                let detail = restored.ok ? "Lid sleep was restored." : "Restoring will be retried."
+                return refuse(.powerCommandFailed, "Could not renew the request. \(detail) \(describe(error))")
             }
             return status(message: "Lid sleep stays disabled", verifiedValue: 1)
         }
@@ -306,14 +364,15 @@ public final class LidHelperCore {
         }
 
         let maxSeconds = clamp(request.maxSeconds ?? Self.defaultMaxSeconds, to: Self.maxSecondsRange)
-        let hardDeadline = timestamp.addingTimeInterval(maxSeconds)
+        let hardDeadline = min(timestamp.addingTimeInterval(maxSeconds), isDesk ? request.deadline ?? timestamp : .distantFuture)
         let ledger = LidHelperLedger(
             priorDisablesleep: current,
             ownerUID: peerUID,
             appliedAt: timestamp,
             expiresAt: min(timestamp.addingTimeInterval(ttl), hardDeadline),
             hardDeadline: hardDeadline,
-            batteryFloorPercent: floor
+            batteryFloorPercent: floor,
+            deskID: isDesk ? request.deskID : nil
         )
 
         do {
@@ -338,7 +397,7 @@ public final class LidHelperCore {
     }
 
     private func release(reason: LidHelperReleaseReason) -> LidHelperResponse {
-        guard let ledger = ledgerStore.load() else {
+        guard var ledger = ledgerStore.load() else {
             return status(message: "Nothing to release")
         }
 
@@ -349,9 +408,13 @@ public final class LidHelperCore {
             // Only forget the record once the restore is confirmed.
             try ledgerStore.clear()
         } catch {
+            retryReason = reason
+            ledger.pendingRelease = reason
+            try? ledgerStore.save(ledger)
             return refuse(.powerCommandFailed, "Could not restore lid sleep; it will be retried. \(describe(error))")
         }
 
+        retryReason = nil
         lastReleaseReason = reason
         lastReleaseAt = now()
         return status(message: "Lid sleep restored", verifiedValue: ledger.priorDisablesleep)

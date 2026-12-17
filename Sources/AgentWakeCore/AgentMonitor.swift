@@ -12,6 +12,15 @@ public struct AgentActivitySnapshot: Equatable, Sendable {
     public var holdState: AgentAggregateHoldState
     public var summary: String
     public var protectableProcessCount: Int
+    public var rows: [SessionSummaryRow] = []
+    public var recent: [RunEvent] = []
+}
+
+/// A bounded, in-memory summary. Never contains paths, text or session identifiers.
+public struct RunEvent: Equatable, Sendable {
+    public let agent: AgentKind
+    public let time: Date
+    public let reason: LeaseCloseReason
 }
 
 /// One active session or one otherwise idle agent process.
@@ -24,6 +33,10 @@ public struct SessionSummaryRow: Equatable, Sendable {
     public var lastEvent: HookAdapterEventKind?
     public var lastEventAt: Date?
     public var lastCloseReason: LeaseCloseReason?
+    public var localID: UUID? = nil
+    public var turnStartedAt: Date? = nil
+    public var waitingSince: Date? = nil
+    public var waitingUntil: Date? = nil
 
     /// Nil activity means the process was only detected; no hook has reported for it.
     public var stateLabel: String {
@@ -64,6 +77,15 @@ public final class AgentMonitor: AppLifecycleComponent {
     public var onChange: (@Sendable () -> Void)?
     /// Called off the monitor's queue when a hook event for an agent is accepted.
     public var onEventDelivered: (@Sendable (AgentKind, Date) -> Void)?
+
+    public var onVerifiedTurn: (@Sendable (AgentKind, Date, Date) -> Void)?
+    private var checks: [AgentKind: TurnCheck] = [:]
+    private var lastClosed: [UUID: Date] = [:]
+    private var recent: [RunEvent] = []
+
+    public func connectionCheck(_ agent: AgentKind, installedAt: Date) -> ConnectionCheck {
+        queue.sync { checks[agent]?.progress(for: installedAt) ?? .waiting }
+    }
 
     private let snapshotProvider: ProcessSnapshotProviding
     private let inspector: ProcessInspecting
@@ -213,6 +235,12 @@ public final class AgentMonitor: AppLifecycleComponent {
         }
     }
 
+    /// A desk session follows only conversations that were contributing when
+    /// requested. A manual timer or a whole-process hold cannot opt an agent in.
+    public var deskSessions: Set<UUID> {
+        aggregateHoldState.deskSessionIDs
+    }
+
     /// Agent processes that are running but not currently keeping the Mac awake.
     public var protectableDetectedSessionCount: Int {
         activitySnapshot().protectableProcessCount
@@ -236,6 +264,7 @@ public final class AgentMonitor: AppLifecycleComponent {
     public func releaseHeldSessions(at now: Date) {
         queue.sync {
             engine.releaseAll(at: now)
+            reportChangeIfNeededOnQueue()
         }
     }
 
@@ -243,6 +272,7 @@ public final class AgentMonitor: AppLifecycleComponent {
         queue.sync {
             applyOnQueue(event, at: now)
             syncWatchersOnQueue(at: now)
+            reportChangeIfNeededOnQueue()
         }
     }
 
@@ -253,7 +283,16 @@ public final class AgentMonitor: AppLifecycleComponent {
         storedLastPollAt = timestamp
         let settings = settingsProvider()
         engine.applyManualOverrides(settings.manualOverrides, at: timestamp)
-
+        if engine.aggregateHoldState(at: timestamp).isPaused {
+            engine.releaseProcessHolds(at: timestamp)
+        }
+        for agent in AgentKind.allCases {
+            let enabled = settings.agents.contains { $0.id == agent.id && $0.isEnabled }
+            if !enabled || settings.integrationSuppressions[agent.id]?.doNotAutoInstall == true {
+                engine.stopMonitoring(agent, includingManualHolds: !enabled)
+                checks[agent] = nil
+            }
+        }
         drainSpoolOnQueue()
 
         if let snapshots = try? snapshotProvider.snapshots() {
@@ -288,17 +327,25 @@ public final class AgentMonitor: AppLifecycleComponent {
             if let occurredAt = event.occurredAt, timestamp.timeIntervalSince(occurredAt) > replayHorizon {
                 continue
             }
-            applyOnQueue(event, at: timestamp)
+            applyOnQueue(event, at: timestamp, fromHook: true)
         }
         syncWatchersOnQueue(at: timestamp)
     }
 
-    private func applyOnQueue(_ event: HookAdapterEvent, at timestamp: Date) {
+    private func applyOnQueue(_ event: HookAdapterEvent, at timestamp: Date, fromHook: Bool = false) {
         let settings = settingsProvider()
-        guard settings.agents.contains(where: { $0.id == event.agent.rawValue && $0.isEnabled }) else {
+        guard settings.agents.contains(where: { $0.id == event.agent.rawValue && $0.isEnabled }),
+              settings.integrationSuppressions[event.agent.id]?.doNotAutoInstall != true else {
             return
         }
         let agent = event.agent
+        if fromHook, let state = settings.integrationStates[agent.id], state.status == .installed,
+           checks[agent, default: TurnCheck()].accept(event, installedAt: state.updatedAt, now: timestamp),
+           state.verifiedTurnAt == nil, let onVerifiedTurn {
+            DispatchQueue.global(qos: .utility).async {
+                onVerifiedTurn(agent, state.updatedAt, event.occurredAt ?? timestamp)
+            }
+        }
         let previous = engine.lastEventAtByAgent[agent]
         engine.apply(event, at: timestamp)
         if let onEventDelivered, let delivered = engine.lastEventAtByAgent[agent], delivered != previous {
@@ -329,6 +376,7 @@ public final class AgentMonitor: AppLifecycleComponent {
     }
 
     private func reportChangeIfNeededOnQueue() {
+        rememberFinishedWork()
         let hold = engine.aggregateHoldState(at: now())
         guard hold != lastReportedHold else {
             return
@@ -337,6 +385,18 @@ public final class AgentMonitor: AppLifecycleComponent {
         if let onChange {
             DispatchQueue.global(qos: .userInitiated).async(execute: onChange)
         }
+    }
+
+    private func rememberFinishedWork() {
+        var observed: [UUID: Date] = [:]
+        for session in engine.sessions where session.origin == .hooks {
+            guard let date = session.lastCloseAt, let reason = session.lastCloseReason else { continue }
+            observed[session.id] = date
+            guard lastClosed[session.id] != date else { continue }
+            recent.append(RunEvent(agent: session.agent, time: date, reason: reason))
+        }
+        lastClosed = observed
+        if recent.count > 20 { recent.removeFirst(recent.count - 20) }
     }
 
     // MARK: - Text for the menu, Settings and CLI
@@ -365,6 +425,10 @@ public final class AgentMonitor: AppLifecycleComponent {
             if let process = session.process {
                 processes[process.pid] = DetectedAgentProcess(agent: session.agent, process: process)
             }
+            let waitingSince = session.turns.values.compactMap { turn -> Date? in
+                if case .waitingForUser(let since) = turn.state { return since }
+                return nil
+            }.max()
             rows.append(
                 SessionSummaryRow(
                     agent: session.agent,
@@ -374,7 +438,11 @@ public final class AgentMonitor: AppLifecycleComponent {
                     since: session.firstSeenAt,
                     lastEvent: session.lastEventKind,
                     lastEventAt: session.lastEventAt,
-                    lastCloseReason: session.lastCloseReason
+                    lastCloseReason: session.lastCloseReason,
+                    localID: session.id,
+                    turnStartedAt: session.turns.values.map(\.openedAt).min(),
+                    waitingSince: waitingSince,
+                    waitingUntil: waitingSince?.addingTimeInterval(engine.policy.waitingGrace)
                 )
             )
         }
@@ -413,7 +481,9 @@ public final class AgentMonitor: AppLifecycleComponent {
             return AgentActivitySnapshot(
                 holdState: engine.aggregateHoldState(at: timestamp),
                 summary: summary(for: activity.rows, availableProcesses: activity.protectable.count),
-                protectableProcessCount: activity.protectable.count
+                protectableProcessCount: activity.protectable.count,
+                rows: activity.rows,
+                recent: recent.sorted { $0.time > $1.time }
             )
         }
     }

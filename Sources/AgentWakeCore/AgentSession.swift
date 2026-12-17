@@ -34,6 +34,8 @@ public enum AgentKind: String, Codable, CaseIterable, Equatable, Hashable, Ident
 public struct AgentAggregateHoldState: Equatable, Sendable {
     public var shouldHold: Bool
     public var heldSessionIDs: [UUID]
+    /// The subset currently contributing through native agent activity.
+    public var deskSessionIDs: Set<UUID>
     public var isPaused: Bool
     public var isSafetyCutoffActive: Bool
     public var isManuallyKeepingAwake: Bool
@@ -42,6 +44,7 @@ public struct AgentAggregateHoldState: Equatable, Sendable {
     public init(
         shouldHold: Bool,
         heldSessionIDs: [UUID],
+        deskSessionIDs: Set<UUID>? = nil,
         isPaused: Bool = false,
         isSafetyCutoffActive: Bool = false,
         isManuallyKeepingAwake: Bool = false,
@@ -49,6 +52,7 @@ public struct AgentAggregateHoldState: Equatable, Sendable {
     ) {
         self.shouldHold = shouldHold
         self.heldSessionIDs = heldSessionIDs
+        self.deskSessionIDs = deskSessionIDs ?? Set(heldSessionIDs)
         self.isPaused = isPaused
         self.isSafetyCutoffActive = isSafetyCutoffActive
         self.isManuallyKeepingAwake = isManuallyKeepingAwake

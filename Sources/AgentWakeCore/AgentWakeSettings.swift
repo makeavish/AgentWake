@@ -17,6 +17,8 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
         case manualOverrides
         case helperOwnership
         case hasCompletedOnboarding
+        case setup
+        case notifyWhenWaiting
     }
 
     public var schemaVersion: Int
@@ -30,6 +32,8 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
     public var manualOverrides: [ManualOverride]
     public var helperOwnership: HelperOwnership?
     public var hasCompletedOnboarding: Bool
+    public var setup: SetupProgress?
+    public var notifyWhenWaiting = false
 
     public init(
         schemaVersion: Int = AgentWakeSettings.currentSchemaVersion,
@@ -69,6 +73,10 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
         safety = try container.decode(SafetySettings.self, forKey: .safety)
         manualOverrides = try container.decode([ManualOverride].self, forKey: .manualOverrides)
         helperOwnership = try container.decodeIfPresent(HelperOwnership.self, forKey: .helperOwnership)
+        // A future page or agent must not reset the user's connections,
+        // safety limits or other preferences when opening an older build.
+        setup = try? container.decodeIfPresent(SetupProgress.self, forKey: .setup)
+        notifyWhenWaiting = try container.decodeIfPresent(Bool.self, forKey: .notifyWhenWaiting) ?? false
         hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
     }
 
@@ -84,6 +92,8 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
         try container.encode(safety, forKey: .safety)
         try container.encode(manualOverrides, forKey: .manualOverrides)
         try container.encode(helperOwnership, forKey: .helperOwnership)
+        try container.encodeIfPresent(setup, forKey: .setup)
+        try container.encode(notifyWhenWaiting, forKey: .notifyWhenWaiting)
         try container.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
     }
 }
@@ -170,6 +180,8 @@ public struct IntegrationState: Codable, Equatable, Sendable {
     public var failureReason: String?
     /// When a hook first delivered an event after this install. Nil until then.
     public var firstEventAt: Date?
+    /// Historical setup proof only. This never substitutes for fresh work activity.
+    public var verifiedTurnAt: Date?
 
     public init(
         agentID: String,
@@ -289,7 +301,7 @@ public struct SettingsExport: Codable, Equatable, Sendable {
             ? AgentWakeSettings.defaultGraceSeconds
             : defaultGraceSeconds
 
-        return AgentWakeSettings(
+        var result = AgentWakeSettings(
             schemaVersion: AgentWakeSettings.currentSchemaVersion,
             launchAtLogin: launchAtLogin,
             defaultGraceSeconds: migratedDefaultGraceSeconds,
@@ -299,7 +311,11 @@ public struct SettingsExport: Codable, Equatable, Sendable {
             integrationStates: settings.integrationStates,
             safety: safety,
             manualOverrides: settings.manualOverrides,
-            helperOwnership: settings.helperOwnership
+            helperOwnership: settings.helperOwnership,
+            hasCompletedOnboarding: settings.hasCompletedOnboarding
         )
+        result.setup = settings.setup
+        result.notifyWhenWaiting = settings.notifyWhenWaiting
+        return result
     }
 }

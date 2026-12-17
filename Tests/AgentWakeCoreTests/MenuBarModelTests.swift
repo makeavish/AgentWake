@@ -2,147 +2,211 @@ import Foundation
 import Testing
 @testable import AgentWakeCore
 
-/// What the menu shows for each state.
 struct MenuBarModelTests {
-    private func titles(_ snapshot: MenuBarSnapshot) -> [String] {
-        snapshot.items.map(\.title)
-    }
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func item(_ kind: MenuBarItemKind, in snapshot: MenuBarSnapshot) -> MenuBarItem? {
-        snapshot.items.first { $0.kind == kind }
-    }
-
-    @Test func idleMenuHasTheStandingControls() {
-        let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .off)
-        #expect(snapshot.items.first?.title == "Idle")
-        #expect(titles(snapshot).contains("Keep Mac Active"))
-        #expect(titles(snapshot).contains("Pause Sleep Protection"))
-        #expect(titles(snapshot).contains("Lid-Closed Awake: Off"))
-        #expect(item(.closedLidEnable, in: snapshot)?.isEnabled == true)
-        #expect(item(.closedLidDisable, in: snapshot) == nil)
-        #expect(titles(snapshot).suffix(3) == ["Settings...", "", "Quit AgentWake"])
-        #expect(snapshot.statusItemIcon.baseSystemImageName == "moon.fill")
-    }
-
-    @Test func activeMenuLeadsWithWhatIsBeingKeptAwake() {
-        let snapshot = MenuBarModel.snapshot(currentState: .active, sessionSummary: "2 sessions kept awake")
-        #expect(snapshot.items.first?.title == "2 sessions kept awake")
-        #expect(snapshot.statusItemIcon.baseSystemImageName == "bolt.fill")
-        #expect(snapshot.statusItemIcon.overlaySystemImageName == nil)
-    }
-
-    @Test func theLockAppearsOnlyWhileTheLidIsActuallyBeingKeptAwake() {
-        let armedOnly = MenuBarModel.snapshot(currentState: .active, closedLidStatus: .armedIdle)
-        #expect(armedOnly.statusItemIcon.overlaySystemImageName == nil)
-
-        let lidAwake = MenuBarModel.snapshot(currentState: .active, closedLidStatus: .active)
-        #expect(lidAwake.statusItemIcon.overlaySystemImageName == "lock.fill")
-        #expect(titles(lidAwake).contains("Lid-Closed Awake: On, lid can be closed"))
-    }
-
-    @Test func lidModeOnOffersOffAndExplainsWhatItIsDoing() {
-        let waiting = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .armedIdle)
-        #expect(titles(waiting).contains("Lid-Closed Awake: On"))
-        #expect(waiting.items.first { $0.title == "Lid-Closed Awake: On" }?.detail?.contains("sleeps normally") == true)
-        #expect(item(.closedLidDisable, in: waiting)?.isEnabled == true)
-        #expect(item(.closedLidEnable, in: waiting) == nil)
-    }
-
-    @Test func aMissingHelperIsSaidPlainlyAndOffersTheFix() {
-        let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .needsHelper)
-        #expect(titles(snapshot).contains("Lid-Closed Awake: Needs its helper"))
-        #expect(item(.closedLidEnable, in: snapshot)?.title == "Install Lid-Closed Awake Helper...")
-        #expect(item(.closedLidDisable, in: snapshot) != nil)
-    }
-
-    @Test func aSafetyCutoffSaysWhyAndOffersToTurnBackOn() {
-        let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .cutoff(.battery))
-        let status = snapshot.items.first { $0.title == "Lid-Closed Awake turned itself off" }
-        #expect(status?.detail?.contains("battery") == true)
-        #expect(item(.closedLidEnable, in: snapshot)?.isEnabled == true)
-    }
-
-    @Test func anUnownedSettingIsLeftAloneWithoutBlamingAnotherTool() {
-        let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .heldByOther)
-        let status = snapshot.items.first { $0.title == "Lid sleep is disabled" }
-        #expect(status?.detail?.contains("cannot confirm") == true)
-        #expect(item(.closedLidEnable, in: snapshot)?.isEnabled == false)
-        #expect(snapshot.statusItemIcon.baseSystemImageName == "moon")
-    }
-
-    @Test func theSwitchCanBeTurnedOffWhileAnotherToolHoldsLidSleep() {
-        let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .heldByOther, closedLidArmed: true)
-        #expect(item(.closedLidDisable, in: snapshot)?.isEnabled == true)
-        #expect(item(.closedLidDisable, in: snapshot)?.detail?.contains("unchanged") == true)
-        #expect(item(.closedLidEnable, in: snapshot) == nil)
-    }
-
-    @Test func lidControlsAreDisabledWhileAChangeIsInFlight() {
-        let snapshot = MenuBarModel.snapshot(currentState: .idle, closedLidStatus: .off, closedLidActionInFlight: true)
-        #expect(item(.closedLidEnable, in: snapshot)?.isEnabled == false)
-    }
-
-    @Test func pausedAndFailedStatesLookDifferent() {
-        let paused = MenuBarModel.snapshot(currentState: .paused, isSleepProtectionPaused: true)
-        #expect(paused.items.first?.title == "Paused")
-        #expect(titles(paused).contains("Resume Sleep Protection"))
-        #expect(paused.statusItemIcon.baseSystemImageName == "pause.circle.fill")
-
-        let failed = MenuBarModel.snapshot(currentState: .failed)
-        #expect(failed.items.first?.title == "Could not keep Mac awake")
-        #expect(failed.statusItemIcon.baseSystemImageName == "exclamationmark.triangle.fill")
-    }
-
-    @Test func stateReflectsWhatTheSystemGrantedNotWhatWasAsked() {
-        let wanted = AgentAggregateHoldState(shouldHold: true, heldSessionIDs: [UUID()])
-        #expect(AgentWakeState.derived(from: wanted, assertionHeld: true) == .active)
-        #expect(AgentWakeState.derived(from: wanted, assertionHeld: false) == .failed)
-        #expect(AgentWakeState.derived(from: wanted) == .active)
-        #expect(AgentWakeState.derived(from: AgentAggregateHoldState(shouldHold: false, heldSessionIDs: [])) == .idle)
-        #expect(AgentWakeState.derived(from: AgentAggregateHoldState(shouldHold: false, heldSessionIDs: [], isPaused: true)) == .paused)
-    }
-
-    @Test func openButIdleSessionsCanBeHeldOnRequest() {
-        let snapshot = MenuBarModel.snapshot(currentState: .idle, protectableDetectedSessionCount: 2)
-        #expect(item(.protectDetectedSessions, in: snapshot)?.title == "Keep Awake While 2 Processes Are Open")
-        let one = MenuBarModel.snapshot(currentState: .idle, protectableDetectedSessionCount: 1)
-        #expect(item(.protectDetectedSessions, in: one)?.title == "Keep Awake While This Process Is Open")
-        let none = MenuBarModel.snapshot(currentState: .idle, protectableDetectedSessionCount: 0)
-        #expect(item(.protectDetectedSessions, in: none) == nil)
-    }
-
-    @Test func manualHoldShowsItsOwnControls() {
-        let snapshot = MenuBarModel.snapshot(
-            currentState: .active,
-            isManualKeepMacActive: true,
-            manualKeepMacActiveDetail: "Manual Mac-active hold ends in 30 minutes."
+    private func model(working: Bool = false) -> MenuBarModel {
+        let hold = AgentAggregateHoldState(shouldHold: working, heldSessionIDs: working ? [UUID()] : [])
+        let activity = AgentActivitySnapshot(holdState: hold, summary: "", protectableProcessCount: 0)
+        let lid = LidObservation(status: .off, automatic: false, checkedAt: now, value: 0, restoring: false)
+        let assertion = HeldPowerAssertion(type: .preventUserIdleSystemSleep, id: .init(rawValue: 7))
+        return MenuBarModel(
+            activity: activity, lid: lid, settings: .init(hasCompletedOnboarding: true),
+            assertions: .init(runState: .started, desiredShouldHold: working, heldAssertions: working ? [assertion] : []),
+            sample: .idle, power: .ac, now: now
         )
-        #expect(snapshot.items.first?.title == "Keeping Mac active")
-        #expect(titles(snapshot).contains("Stop Keeping Mac Active"))
     }
 
-    @Test func hooksThatHaveNotDeliveredYetAreCalledOut() {
-        let waiting = IntegrationStatusSnapshot(
-            agentID: "codex-cli",
-            displayName: "Codex CLI",
-            status: .installed,
-            delivery: .awaitingFirstEvent
+    private func verified() -> MenuBarModel {
+        var result = model(working: true)
+        result.lid = LidObservation(
+            status: .active, automatic: false, deskDeadline: now.addingTimeInterval(3600),
+            checkedAt: now, value: 1, leaseExpiresAt: now.addingTimeInterval(90), restoring: false
         )
-        let working = IntegrationStatusSnapshot(
-            agentID: "claude-code",
-            displayName: "Claude Code",
-            status: .installed,
-            delivery: .delivering(lastEventAt: Date())
-        )
-        let snapshot = MenuBarModel.snapshot(currentState: .idle, integrationStatuses: [waiting, working])
-        let note = item(.integrationStatus("codex-cli"), in: snapshot)
-        #expect(note?.title == "Codex CLI: Waiting for work · Check /hooks")
-        #expect(note?.detail?.contains("/hooks") == true)
-        #expect(item(.integrationStatus("claude-code"), in: snapshot) == nil)
-        #expect(item(.repairIntegrations, in: snapshot) == nil, "nothing is broken, so nothing to reinstall")
+        return result
+    }
 
-        let failed = IntegrationStatusSnapshot(agentID: "claude-code", displayName: "Claude Code", status: .failed, failureReason: "not JSON")
-        let broken = MenuBarModel.snapshot(currentState: .idle, integrationStatuses: [failed])
-        #expect(item(.repairIntegrations, in: broken) != nil)
+    @Test func idleMenuHasTheStandingControlsAndNoEmptyHistory() {
+        let menu = model()
+        #expect(menu.status.signal == .idle)
+        #expect(menu.controls.map(\.action) == [.stepAway, .timers, .pause, .pauseFor])
+        #expect(menu.footer.map(\.action) == [.settings, .quit])
+        #expect(!menu.status.accessibilityLabel.isEmpty)
+    }
+
+    @Test func activeRequiresAnActualAssertionAndNeverMeansLidSleepOff() {
+        var menu = model(working: true)
+        #expect(menu.status.signal == .open)
+        #expect(menu.status.title == "Idle sleep prevented")
+        menu.assertions.heldAssertions = []
+        #expect(menu.status.signal == .checking)
+        menu.assertions.lastErrorDescription = "refused"
+        #expect(menu.status.signal == .warning)
+        #expect(menu.status.title.contains("Couldn’t"))
+        #expect(AgentWakeState.derived(from: menu.hold, assertionHeld: false) == .failed)
+    }
+
+    @Test func onlyARecentOwnedReadbackOnPowerLightsTheDeskStatus() {
+        let menu = verified()
+        #expect(menu.status.signal == .verified)
+        #expect(menu.status.title == "Lid sleep is off")
+        #expect(menu.status.detail.contains("Desk session"))
+        #expect(menu.controls.contains { $0.action == .endMode && $0.enabled })
+        for edit in [
+            { (m: inout MenuBarModel) in m.lid.value = 0 },
+            { $0.lid.leaseExpiresAt = nil },
+            { $0.lid.checkedAt = nil },
+            { $0.lid.leaseExpiresAt = $0.now },
+            { $0.lid.deskDeadline = $0.now },
+            { $0.lid.checkedAt = $0.now.addingTimeInterval(0.1) },
+            { $0.now.addTimeInterval(31) },
+            { $0.power = .battery },
+            { $0.power = .unknown },
+            { $0.lid.restoring = true },
+            { $0.activity.holdState.isPaused = true }
+        ] as [(inout MenuBarModel) -> Void] {
+            var changed = menu
+            edit(&changed)
+            #expect(changed.status.signal == .warning)
+            #expect(!changed.status.accessibilityLabel.contains("Lid sleep is off"))
+        }
+    }
+
+    @Test func standingAutomaticModeIsVisibleEvenWithNoWork() {
+        var menu = model()
+        menu.lid.automatic = true
+        menu.lid.status = .armedIdle
+        #expect(menu.status.signal == .armed)
+        #expect(menu.controls.contains { $0.action == .endMode })
+        menu.lid.status = .needsHelper
+        #expect(menu.status.title.contains("Helper"))
+        #expect(menu.status.signal == .warning)
+        menu.lid.status = .unknown(reason: "read failed")
+        #expect(menu.controls.contains { $0.action == .endMode })
+    }
+
+    @Test func anUnownedSettingIsNotReportedAsOursOrNormal() {
+        var menu = model()
+        menu.lid.status = .heldByOther
+        menu.lid.value = 1
+        #expect(!menu.normalSettingConfirmed)
+        #expect(menu.status.detail.contains("Owner unknown"))
+        #expect(!menu.controls.contains { $0.action == .endMode })
+        menu.lid.automatic = true
+        #expect(menu.controls.contains { $0.action == .endMode })
+    }
+
+    @Test func refusalAndCutoffDistinguishRecoveryFromPause() {
+        var menu = model()
+        menu.lid.status = .cutoff(.battery)
+        #expect(menu.status.detail.contains("Battery limit"))
+        #expect(menu.status.signal == .warning)
+        menu.activity.holdState.isPaused = true
+        #expect(menu.status.signal == .paused)
+        #expect(menu.controls.map(\.action) == [.stepAway, .resume])
+        menu.lid.restoring = true
+        #expect(menu.status.signal == .warning)
+        #expect(menu.controls.first { $0.action == .resume }?.enabled == false)
+        #expect(!menu.released)
+    }
+
+    @Test func inFlightChangeWithdrawsAnyClaimAndDisablesChanges() {
+        var menu = verified()
+        menu.busy = true
+        menu.changingLid = true
+        #expect(menu.status.signal == .checking)
+        #expect(menu.controls.allSatisfy { !$0.enabled })
+    }
+
+    @Test func manualAndSampleHoldsHaveSeparateStopActions() {
+        var menu = model(working: true)
+        menu.activity.holdState.heldSessionIDs.removeAll()
+        menu.activity.holdState.isManuallyKeepingAwake = true
+        menu.activity.holdState.manualKeepAwakeExpiresAt = now.addingTimeInterval(120)
+        #expect(menu.status.detail.contains("Until"))
+        #expect(menu.deskCandidates.isEmpty)
+        menu.sample = .running(seconds: 43)
+        #expect(menu.status.detail.contains("0:43"))
+        #expect(menu.controls.contains { $0.action == .finishSample })
+        #expect(menu.controls.contains { $0.action == .stopTimer })
+        menu.sample = .releaseUnconfirmed
+        #expect(menu.status.signal == .warning)
+    }
+
+    @Test func aPendingReconcileIsNotAReleaseFailure() {
+        var menu = model(working: true)
+        menu.activity.holdState = .init(shouldHold: false, heldSessionIDs: [])
+        #expect(menu.status.signal != .warning)
+        #expect(!menu.released)
+        menu.assertions.desiredShouldHold = false
+        #expect(menu.status.signal == .warning)
+        menu.assertions.heldAssertions = []
+        #expect(menu.released)
+        menu.settings.hasCompletedOnboarding = false
+        #expect(menu.status.detail == "Continue from this menu")
+    }
+
+    @Test func waitingGraceAndAgentWorkAreIndependent() {
+        var menu = model(working: true)
+        let waiting = SessionSummaryRow(agent: .claudeCode, activity: .waitingForUser, isHolding: true, since: now,
+                                        localID: UUID(), waitingSince: now, waitingUntil: now.addingTimeInterval(900))
+        let work = SessionSummaryRow(agent: .codexCLI, activity: .working, isHolding: true, since: now,
+                                     localID: menu.hold.heldSessionIDs[0])
+        menu.activity.rows = [waiting, work]
+        #expect(menu.sessions.map(\.detail) == ["Needs input · 15 min left", "Turn open"])
+        #expect(menu.deskCandidates == Set(menu.hold.heldSessionIDs))
+        menu.now.addTimeInterval(901)
+        #expect(menu.sessions.first?.detail.contains("grace ended") == true)
+        #expect(menu.status.signal == .open)
+        #expect(!menu.normalSettingConfirmed)
+        menu.activity.recent.append(.init(agent: .codexCLI, time: now, reason: .interrupted))
+        #expect(menu.footer.contains { $0.action == .lastRun })
+    }
+
+    @Test func stepAwayOnlyListsWorkCoveredByTheCurrentRequest() {
+        var menu = verified()
+        let current = UUID(), later = UUID(), manual = UUID()
+        menu.lid.deskSessions = [current]
+        menu.activity.holdState = .init(shouldHold: true, heldSessionIDs: [current, later, manual], deskSessionIDs: [current, later])
+        menu.activity.rows = [current, later, manual].map { id in
+            SessionSummaryRow(agent: .codexCLI, activity: id == manual ? .heldWhileOpen : .working,
+                              isHolding: true, since: now, localID: id)
+        }
+        #expect(menu.sessions.count == 3)
+        #expect(menu.stepAwaySessions.compactMap(\.row.localID) == [current])
+        menu.lid.deskDeadline = nil
+        #expect(menu.stepAwaySessions.compactMap(\.row.localID) == [current, later])
+        menu.lid.automatic = true
+        #expect(menu.stepAwaySessions.count == 3)
+        #expect(menu.controls.contains { $0.action == .pause && $0.title.contains("Turn Off Automatic Mode") })
+    }
+
+    @Test func recoveryGoesToOnlyTheMissingAgent() {
+        var menu = model()
+        menu.settings.setup = SetupProgress(.verify, selected: [.claudeCode, .codexCLI])
+        var claude = IntegrationState(agentID: "claude-code", status: .installed, integrationID: "hook", updatedAt: now)
+        claude.verifiedTurnAt = now
+        menu.settings.integrationStates["claude-code"] = claude
+        #expect(menu.controls.first?.title == "Finish Codex CLI Setup…")
+        menu.settings.integrationStates["codex-cli"] = .init(agentID: "codex-cli", status: .failed, integrationID: "hook", updatedAt: now)
+        #expect(menu.controls.contains { $0.action == .repair(.codexCLI) })
+        #expect(!menu.controls.contains { $0.action == .repair(.claudeCode) })
+    }
+
+    @Test func noPathsOrFreeFormErrorsAreCopied() {
+        var menu = model()
+        menu.lid.status = .unknown(reason: "/Users/Secret/project")
+        menu.assertions.lastErrorDescription = "sensitive"
+        menu.settings.integrationStates["codex-cli"] = .init(
+            agentID: "codex-cli", status: .failed, integrationID: "secret", settingsFile: "/private/path", updatedAt: now
+        )
+        let report = menu.redactedReport(temperature: .unavailable)
+        #expect(!report.contains("Secret") && !report.contains("sensitive") && !report.contains("private"))
+        #expect(report.contains("Codex CLI"))
+    }
+
+    @Test func aDeadlineAcrossMidnightSaysTomorrow() {
+        let date = Calendar.current.startOfDay(for: now).addingTimeInterval(60)
+        #expect(WakeTime.time(date, relativeTo: date.addingTimeInterval(-120)).hasSuffix("tomorrow"))
     }
 }

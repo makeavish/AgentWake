@@ -190,6 +190,58 @@ struct IntegrationContractTests {
         #expect(written.contains("agent-turn-complete"))
     }
 
+    @Test(arguments: AgentKind.allCases)
+    func realAdapterVerifiesOnlyTheConnectedAgent(_ agent: AgentKind) async throws {
+        let adapter = try #require(builtAdapterURL())
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let paths = AgentWakePaths(applicationSupportDirectory: directory)
+        let settings = SettingsStore(paths: paths)
+        let locations = IntegrationInstallLocations(
+            claudeSettingsURL: directory.appendingPathComponent("claude/settings.json"),
+            codexConfigURL: directory.appendingPathComponent("codex/config.toml"),
+            adapterPath: adapter.path
+        )
+        let monitor = AgentMonitor(snapshotProvider: NoProcesses(), spool: EventSpool(paths: paths),
+                                   settingsProvider: { settings.settings })
+        let services = AgentWakeServices(agentMonitor: monitor, settingsStore: settings,
+                                         paths: paths, integrationLocations: locations)
+        let review = try services.integrationManager.review(agent)
+        try services.integrationManager.connect([review])
+        for event in ["UserPromptSubmit", "Stop"] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", review.command]
+            process.environment = [AgentWakePaths.overrideEnvironmentKey: directory.path]
+            let input = Pipe(), output = Pipe()
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            let payload = #"{"hook_event_name":"\#(event)","session_id":"first-run","prompt_id":"1","turn_id":"1"}"#
+            try input.fileHandleForWriting.write(contentsOf: Data(payload.utf8))
+            try input.fileHandleForWriting.close()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0 && data.isEmpty)
+            monitor.poll()
+            if event == "UserPromptSubmit" {
+                #expect(settings.settings.integrationStates[agent.id]?.verifiedTurnAt == nil)
+                #expect(monitor.aggregateHoldState.shouldHold)
+            }
+        }
+        for _ in 0..<100 where settings.settings.integrationStates[agent.id]?.verifiedTurnAt == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!monitor.aggregateHoldState.shouldHold)
+        let restored = SettingsStore(paths: paths)
+        restored.start()
+        defer { restored.stop() }
+        #expect(restored.settings.integrationStates[agent.id]?.verifiedTurnAt != nil)
+        #expect(restored.settings.integrationStates.count == 1)
+        withExtendedLifetime(services) {}
+    }
+
     @Test func theRealAdapterBinaryCarriesATurnFromHookToHold() throws {
         // Runs the built adapter the way an agent would: payload on stdin, no
         // arguments beyond the installed command line. Everything lands in a
