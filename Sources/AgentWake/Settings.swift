@@ -114,16 +114,7 @@ struct Preferences: View {
         Group {
             Instrument(title: "AgentWake", subtitle: "See what’s keeping your Mac awake in the menu bar.", size: 46)
             Surface {
-                SettingRow("Open at login", "Start in the menu bar when you sign in.") {
-                    Toggle("Open at login", isOn: Binding(
-                        get: { model.loginState == .on || model.loginState == .needsApproval },
-                        set: { model.setLogin($0) }
-                    )).labelsHidden().toggleStyle(.switch).disabled(model.isolated)
-                }
-                if model.loginState == .needsApproval || model.loginState == .unknown {
-                    Button("Review Login Items…") { SMAppService.openSystemSettingsLoginItems() }
-                        .padding(.horizontal, 14).padding(.bottom, 12)
-                }
+                LoginItemRow(model: model)
                 Divider()
                 SettingRow("Notify when input is needed",
                            model.notificationStatus ?? "One local alert when an agent starts waiting for you.") {
@@ -209,6 +200,38 @@ struct Preferences: View {
                     Button("Uninstall…", role: .destructive, action: model.offerUninstall).disabled(model.isolated)
                 }
             }
+        }
+    }
+}
+
+/// One system-backed choice in setup and Settings. Only a direct toggle
+/// registers the app, independently of agent file approvals.
+struct LoginItemRow: View {
+    @ObservedObject var model: WakeModel
+    var onboarding = false
+
+    private var explanation: String {
+        switch model.loginState {
+        case .needsApproval: "Allow AgentWake in Login Items to finish turning this on."
+        case .unknown: "Check Login Items to see whether AgentWake will open."
+        case .off where onboarding: "Recommended so AgentWake is ready when you sign in."
+        case .off, .on: "Start in the menu bar when you sign in."
+        }
+    }
+
+    var body: some View {
+        SettingRow("Open at login", explanation) {
+            if model.loginState == .needsApproval || model.loginState == .unknown {
+                Button("Review Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                    .disabled(model.isolated)
+            }
+            Toggle("Open at login", isOn: Binding(
+                get: { model.loginState == .on || model.loginState == .needsApproval },
+                set: { model.setLogin($0) }
+            ))
+            .labelsHidden().toggleStyle(.switch)
+            .accessibilityHint(explanation)
+            .disabled(model.isolated || model.loginState == .unknown)
         }
     }
 }

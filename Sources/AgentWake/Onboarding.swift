@@ -4,6 +4,7 @@ import SwiftUI
 struct Onboarding: View {
     @ObservedObject var model: WakeModel
     @AccessibilityFocusState private var heading: Bool
+    @ViewState private var sawAgentPicker = false
 
     var body: some View {
         Group {
@@ -88,15 +89,12 @@ struct Onboarding: View {
                     .padding(.horizontal, 16).frame(minHeight: 68)
                 }
             }
-            HStack {
+            Surface { LoginItemRow(model: model, onboarding: true) }
+                .onAppear { sawAgentPicker = true }
+            Spacer(minLength: 0)
+            HStack(spacing: 10) {
                 Button { model.sample() } label: { Label("Try for 1 Minute", systemImage: "timer") }
                     .buttonStyle(QuietButton()).disabled(model.snapshot.paused)
-                Spacer()
-                Text("Changes need your approval").font(.system(size: 12)).foregroundStyle(Color.subtext)
-            }
-            Spacer(minLength: 0)
-            Divider()
-            HStack(spacing: 10) {
                 Spacer()
                 Button("Use Manually", action: model.useManually).buttonStyle(SteelKey(secondary: true))
                 Button("Review Changes…") { model.review() }
@@ -106,14 +104,18 @@ struct Onboarding: View {
     }
 
     private var manual: some View {
-        VStack(spacing: 20) {
-            MoonTile(signal: .idle, size: 84)
+        VStack(spacing: 16) {
+            MoonTile(signal: .idle, size: 76)
             Text("You’re ready to use timers.").font(.system(size: 26, weight: .semibold)).tracking(-0.6)
                 .accessibilityAddTraits(.isHeader).accessibilityFocused($heading)
             Text("Choose the moon in the menu bar, then Keep Awake For.\nKeep the lid open while the timer runs.")
                 .multilineTextAlignment(.center).font(.system(size: 15)).foregroundStyle(Color.subtext).lineSpacing(3)
             Text("You can connect agents later in Settings. Existing connections stay as they are.")
                 .multilineTextAlignment(.center).foregroundStyle(Color.subtext).frame(width: 380)
+            // The sample can lead directly to timers without the agent picker.
+            if !sawAgentPicker {
+                Surface { LoginItemRow(model: model, onboarding: true) }.frame(width: 460)
+            }
             Button("Done") { model.completeSetup() }.buttonStyle(SteelKey(large: true)).keyboardShortcut(.defaultAction)
             Button("Back to Agents", action: model.choose).buttonStyle(QuietButton())
         }.padding(.top, 24)

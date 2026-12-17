@@ -6,6 +6,8 @@
 
 Open the moon in the menu bar. Choose **Finish Setup** or go to **Settings → Agents**. If you can’t find the moon, open AgentWake again from Applications. **Settings → General → Show Welcome** replays the introduction.
 
+Turn on **Open at login** under **Choose your agents** to start AgentWake in the menu bar each time you sign in. If you go straight from the sample to manual timers, you’ll see the same option there. It’s off by default and independent of agent connections. Change it anytime in **Settings → General**. If macOS asks for approval, choose **Review Login Items** and allow AgentWake.
+
 Each connection adds commands to the agent’s own hook configuration. Review the proposed commands and file locations before you connect.
 
 - Claude Code uses `~/.claude/settings.json`.

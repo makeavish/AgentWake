@@ -166,6 +166,25 @@ struct SetupTests {
         #expect(try next.load().setup == nil)
     }
 
+    @Test func openingAndFinishingSetupPreserveTheLoginChoice() throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        s.store.start()
+        try s.store.recordSetupProgress(.init(.choose))
+        #expect(try !s.store.load().launchAtLogin)
+        try s.store.setLaunchAtLogin(true)
+        try s.store.recordSetupProgress(.init(.review, selected: [.codexCLI]))
+        let resumed = SettingsStore(paths: s.paths)
+        resumed.start()
+        #expect(resumed.settings.launchAtLogin)
+        try resumed.recordSetupProgress(nil)
+        #expect(try resumed.load().launchAtLogin)
+        try resumed.setLaunchAtLogin(false)
+        try resumed.recordSetupProgress(.init(.welcome))
+        try resumed.recordSetupProgress(nil)
+        #expect(try !resumed.load().launchAtLogin)
+    }
+
     @Test func existingSettingsMigrateWithoutOptingIntoAnythingNew() throws {
         let s = try Sandbox()
         defer { s.cleanup() }

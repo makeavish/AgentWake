@@ -413,6 +413,10 @@ extension WakeModel {
             try LaunchAtLoginController.setEnabled(enabled)
             try services.settingsStore.setLaunchAtLogin(enabled)
         }
+        refreshLoginState()
+    }
+
+    func refreshLoginState() {
         loginState = LaunchAtLoginController.displayState
     }
 
@@ -422,7 +426,7 @@ extension WakeModel {
     }
 
     func updateSettings() {
-        loginState = LaunchAtLoginController.displayState
+        refreshLoginState()
         checkFiles()
         checkHelper()
     }
