@@ -115,6 +115,8 @@ public struct TurnLease: Equatable, Sendable {
     // or event deduplication depends on its presence.
     var taskPreview: TaskPreview?
     var lastSubmissionAt: Date?
+    /// A terminal update can end a wait it reported, but not an ask_question tool.
+    var waitingForTerminalConfirmation = false
 
     public var toolOutstandingSince: Date? {
         outstandingTools.values.min()
@@ -300,6 +302,9 @@ public final class LeaseEngine {
             if let key, sessions[index].turns[key] != nil {
                 if case .working = sessions[index].turns[key]!.state {
                     sessions[index].turns[key]!.state = .waitingForUser(since: now)
+                    sessions[index].turns[key]!.waitingForTerminalConfirmation = event.isAntigravityStatus
+                } else if !event.isAntigravityStatus {
+                    sessions[index].turns[key]!.waitingForTerminalConfirmation = false
                 }
             }
 
@@ -558,7 +563,9 @@ public final class LeaseEngine {
                     continue
                 }
 
-                if case .waitingForUser(let since) = turn.state,
+                // agy starts child processes to repaint the terminal even
+                // while a question remains unanswered. It reports approvals.
+                if sessions[index].agent != .antigravityCLI, case .waitingForUser(let since) = turn.state,
                    let newestStart = processEvidence?.newestDescendantStart,
                    newestStart > since {
                     // The user answered and the tool is running. No hook reports
@@ -702,7 +709,8 @@ public final class LeaseEngine {
                   time >= sessions[i].newestEventTime ?? .distantPast else { return false }
             switch event.event {
             case .agentResumed:
-                guard case .waitingForUser = sessions[i].turns.values.first?.state else { return false }
+                guard let turn = sessions[i].turns.values.first, case .waitingForUser = turn.state,
+                      turn.waitingForTerminalConfirmation else { return false }
             case .waitingForUser, .sessionIdle: break
             default: return false
             }

@@ -92,7 +92,7 @@ private struct AntigravityInput: Decodable {
         let kind: HookAdapterEventKind
         if tool_confirmation_pending == true || agent_state == "reviewing" {
             kind = .waitingForUser
-        } else if agent_state == "working" {
+        } else if agent_state == "working" || agent_state == "tool_use" {
             kind = .agentResumed
         } else if agent_state == "idle" || agent_state == "error" {
             guard (pending_input_count ?? 0) == 0, (task_count ?? 0) == 0,

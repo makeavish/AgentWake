@@ -45,7 +45,8 @@ struct AntigravityTests {
         #expect(engine.aggregateHoldState(at: at(9)).shouldHold)
     }
 
-    @Test func permissionWaitResumesAndEscapeReleasesWithoutStop() throws {
+    @Test(arguments: ["working", "tool_use"])
+    func permissionWaitResumesAndEscapeReleasesWithoutStop(_ resumed: String) throws {
         let engine = LeaseEngine()
         let working = ["agent_state": "working"]
         engine.apply(try event("status", 1, working), at: at(1))
@@ -55,12 +56,27 @@ struct AntigravityTests {
         engine.apply(try event("status", 4, ["agent_state": "tool_use", "tool_confirmation_pending": true]), at: at(4))
         #expect(engine.aggregateHoldState(at: at(5)).shouldHold)
         #expect(!engine.aggregateHoldState(at: at(905)).shouldHold)
-        engine.apply(try event("status", 906, working), at: at(906))
+        engine.apply(try event("status", 906, ["agent_state": resumed]), at: at(906))
         #expect(engine.aggregateHoldState(at: at(906)).shouldHold)
         engine.apply(try event("status", 907, ["agent_state": "idle"]), at: at(907))
         engine.apply(try event("status", 908, working), at: at(908))
         #expect(!engine.aggregateHoldState(at: at(908)).shouldHold)
         #expect(engine.sessions.first?.process?.pid == 42)
+    }
+
+    @Test func terminalRepaintsCannotAnswerAQuestion() throws {
+        let engine = LeaseEngine()
+        let question = ["toolCall": ["name": "ask_question", "id": "q"]]
+        engine.apply(try event("PreInvocation", 1), at: at(1))
+        engine.apply(try event("PreToolUse", 2, question), at: at(2))
+        let repaint = ProcessEvidence(cpuSecondsInWindow: 0, windowSeconds: 1, newestDescendantStart: at(3))
+        engine.refresh(at: at(4)) { _ in repaint }
+        #expect(engine.activity(of: engine.sessions[0], at: at(4)) == .waitingForUser)
+        engine.apply(try event("status", 5, ["agent_state": "working"]), at: at(5))
+        engine.apply(try event("status", 6, ["agent_state": "tool_use"]), at: at(6))
+        #expect(!engine.aggregateHoldState(at: at(905)).shouldHold)
+        engine.apply(try event("PostToolUse", 906, question), at: at(906))
+        #expect(engine.aggregateHoldState(at: at(906)).shouldHold)
     }
 
     @Test func interimStopAndChildCompletionCannotVerifyOrReleaseTheParent() throws {
