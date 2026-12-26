@@ -32,6 +32,9 @@ struct AgentWakeHookAdapterMain {
         let result: HookAdapterRunResult
 
         switch mode {
+        case "antigravity-hook":
+            let stdin = FileHandle.standardInput.readDataToEndOfFile()
+            result = runner.runAntigravityHook(stdin: stdin, context: context)
         case "claude-hook":
             let stdin = FileHandle.standardInput.readDataToEndOfFile()
             result = runner.runClaudeCodeHook(stdin: stdin, context: context)

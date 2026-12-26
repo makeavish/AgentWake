@@ -14,6 +14,8 @@ Each connection adds commands to the agent’s own hook configuration. Review th
 
 - Claude Code uses `~/.claude/settings.json`.
 - Codex uses `~/.codex/hooks.json`. A migration from a release before 0.4 can also remove AgentWake’s legacy block from `~/.codex/config.toml` and restore the previous `notify` command.
+- Antigravity CLI (`agy`) uses the `AgentWake` group in `~/.gemini/config/hooks.json`. Antigravity shares this file across products. AgentWake ignores events from the desktop app and IDE.
+- In `~/.gemini/antigravity-cli/settings.json`, AgentWake adds a silent status command alongside the built-in display. If you already use a custom status line, AgentWake leaves it alone. In that case some permission prompts may look like work, and pressing Esc may leave a request active. Exit the local CLI process or use `scripts/agentwake release now` to release all current requests.
 - If AgentWake receives an absolute `CLAUDE_CONFIG_DIR` or `CODEX_HOME` in its environment, it uses that directory instead. An app opened from Finder may have a different environment from your shell. Check the paths in the preview. AgentWake remembers the approved location across launches. To switch directories, disconnect first, then connect again from the new environment.
 
 The editor follows symlinks and preserves unrelated hooks. Before changing an existing nonempty file it saves a backup next to the target, keeping the last three. If the file or its target changes after the preview, review the new version. Closing setup saves your place and choices. It never saves permission to write a file later.
@@ -21,6 +23,8 @@ The editor follows symlinks and preserves unrelated hooks. Before changing an ex
 ### Verify the connection
 
 Start a fresh local session. Open `/hooks` and compare the installed command with the one in AgentWake. In Codex, approve the matching entries, including `UserPromptSubmit` and `Stop`. Ask the agent a short question and wait for the reply to finish.
+
+In Antigravity CLI, look under `PreInvocation`, `PreToolUse`, `PostToolUse` and `Stop`. Use a local session for the check. An interrupted reply or a reply with work still running in the background won’t verify the connection. Tested with `agy` 1.6.4.
 
 AgentWake looks for both events from the same turn after installation. A session launch or a completion message alone can’t verify a connection. During first setup, **Finish Later** leaves the check in the menu. Choose **Don’t Remind Me** to keep the connection and leave the check in Settings only. If the check stalls, use **Settings → Agents → Check Files**. Codex can withdraw hook approvals between launches. AgentWake shows **Waiting for work** until a work event arrives in this run, even if a previous check succeeded. Settings shows the time of the last work event. A completion notification alone won’t update it.
 

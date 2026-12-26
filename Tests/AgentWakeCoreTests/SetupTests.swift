@@ -19,6 +19,7 @@ private struct Sandbox {
         locations = IntegrationInstallLocations(
             claudeSettingsURL: root.appendingPathComponent("claude/settings.json"),
             codexConfigURL: root.appendingPathComponent("codex/config.toml"),
+            geminiHome: root.appendingPathComponent(".gemini"),
             adapterPath: adapter ?? testAdapter.path
         )
         manager = IntegrationManager(settingsStore: store, installLocations: locations)
@@ -33,7 +34,7 @@ private struct Sandbox {
 }
 
 struct SetupTests {
-    @Test func aFreshLaunchAndReviewAreReadOnlyForBothAgents() throws {
+    @Test func aFreshLaunchAndReviewAreReadOnlyForAllAgents() throws {
         let s = try Sandbox()
         defer { s.cleanup() }
         s.store.start()
@@ -44,7 +45,7 @@ struct SetupTests {
             let review = try s.manager.review(agent)
             #expect(review.needsChanges)
             #expect(review.files.allSatisfy { !$0.exists && !$0.backup && $0.changes })
-            #expect(review.definitions.contains("UserPromptSubmit"))
+            #expect(review.definitions.contains(agent == .antigravityCLI ? "PreInvocation" : "UserPromptSubmit"))
             #expect(review.definitions.contains("Stop"))
             #expect(review.command.contains("--mode"))
             #expect(!FileManager.default.fileExists(atPath: review.files[0].url.deletingLastPathComponent().path))
@@ -204,11 +205,60 @@ struct SetupTests {
         var raw = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         raw.removeValue(forKey: "notifyWhenWaiting")
         raw.removeValue(forKey: "setup")
+        raw["agents"] = try #require(raw["agents"] as? [[String: Any]]).filter {
+            $0["id"] as? String != AgentKind.antigravityCLI.id
+        }
         let legacy = try JSONSerialization.data(withJSONObject: raw)
         try s.write(String(decoding: legacy, as: UTF8.self), at: s.paths.settingsURL)
         s.store.start()
         #expect(s.store.settings == existing)
         #expect(try Data(contentsOf: s.paths.settingsURL) == legacy)
+    }
+
+    @Test func antigravityReviewsAndRemovesOnlyItsOwnCommands() throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        let hooks = s.locations.antigravityHooksURL
+        let settings = s.locations.antigravitySettingsURL
+        let original = #"{"linter":{"Stop":[{"command":"other-tool"}]}}"#
+        let preferences = #"{"precision":123456789012345678901,"model":"private-model"}"#
+        try s.write(original, at: hooks)
+        try s.write(preferences, at: settings)
+        let review = try s.manager.review(.antigravityCLI)
+        #expect(!review.definitions.contains("private-model"))
+        #expect(review.files.filter(\.backup).count == 2)
+        try s.manager.connect([review])
+        #expect(try !s.manager.review(.antigravityCLI).needsChanges)
+        let group = try #require(OrderedJSON.parse(Data(contentsOf: hooks))["AgentWake"])
+        #expect(group["Stop"]?.elements?.first?["command"] == .string(review.command))
+        #expect(group["PreToolUse"]?.elements?.first?["hooks"]?.elements?.first?["command"] == .string(review.command))
+        #expect(!review.definitions.contains("async"))
+        let line = try #require(OrderedJSON.parse(Data(contentsOf: settings))["statusLine"])
+        #expect(line["stack_with_default"] == .bool(true))
+        try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
+        #expect(try OrderedJSON.parse(Data(contentsOf: hooks)) == OrderedJSON.parse(Data(original.utf8)))
+        #expect(try OrderedJSON.parse(Data(contentsOf: settings)) == OrderedJSON.parse(Data(preferences.utf8)))
+    }
+
+    @Test func antigravityNeverReplacesCustomCommandsEvenAfterReview() throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        let settings = s.locations.antigravitySettingsURL
+        let old = try s.manager.review(.antigravityCLI)
+        let custom = #"{"statusLine":{"command":"'/my/status.sh' && \#(old.command)"}}"#
+        try s.write(custom, at: settings)
+        #expect(throws: IntegrationManagerError.fileChanged) { try s.manager.connect([old]) }
+        #expect(!FileManager.default.fileExists(atPath: s.locations.antigravityHooksURL.path))
+        let new = try s.manager.review(.antigravityCLI)
+        #expect(!new.definitions.contains("statusLine"))
+        try s.manager.connect([new])
+        try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
+        #expect(try String(contentsOf: settings, encoding: .utf8) == custom)
+        #expect(!FileManager.default.fileExists(atPath: s.locations.antigravityHooksURL.path))
+        try s.write(#"{"AgentWake":{"Stop":[{"command":"unrelated"}]}}"#, at: s.locations.antigravityHooksURL)
+        #expect(throws: IntegrationManagerError.hookNameInUse) { try s.manager.review(.antigravityCLI) }
+        try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
+        #expect(try String(contentsOf: s.locations.antigravityHooksURL, encoding: .utf8).contains("unrelated"))
     }
 
     @Test func removingTheLastSelectedAgentFinishesSetupAndLaterChangesStayPerAgent() throws {
@@ -217,6 +267,8 @@ struct SetupTests {
         try s.manager.connect(AgentKind.allCases.map(s.manager.review))
         try s.store.recordSetupProgress(.init(.verify, selected: AgentKind.allCases))
         try s.manager.removeIntegration(agentID: AgentKind.claudeCode.id)
+        #expect(s.store.settings.setup == .init(.verify, selected: [.codexCLI, .antigravityCLI]))
+        try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
         #expect(s.store.settings.setup == .init(.verify, selected: [.codexCLI]))
         try s.manager.removeIntegration(agentID: AgentKind.codexCLI.id)
         #expect(s.store.settings.setup == nil && s.store.settings.hasCompletedOnboarding)
@@ -252,13 +304,19 @@ struct SetupTests {
         defaults.claudeSettingsURL = s.root.appendingPathComponent("default/claude/settings.json")
         defaults.codexHooksURL = s.root.appendingPathComponent("default/codex/hooks.json")
         defaults.codexConfigURL = s.root.appendingPathComponent("default/codex/config.toml")
+        defaults.geminiHome = s.root.appendingPathComponent("default/.gemini")
         let finder = IntegrationManager(settingsStore: s.store, installLocations: defaults)
         for agent in AgentKind.allCases {
             let review = try finder.review(agent)
             #expect(!review.needsChanges)
             #expect(try review == s.manager.review(agent))
             try finder.removeIntegration(agentID: agent.id)
-            #expect(try finder.review(agent).files.first?.url == (agent == .claudeCode ? defaults.claudeSettingsURL : defaults.codexHooksURL))
+            let expected = switch agent {
+            case .claudeCode: defaults.claudeSettingsURL
+            case .codexCLI: defaults.codexHooksURL
+            case .antigravityCLI: defaults.antigravityHooksURL
+            }
+            #expect(try finder.review(agent).files.first?.url == expected)
             #expect(try s.manager.review(agent).needsChanges)
         }
         #expect(!FileManager.default.fileExists(atPath: s.root.appendingPathComponent("default").path))

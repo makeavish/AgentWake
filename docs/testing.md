@@ -31,7 +31,7 @@ CI runs `swift build`, `scripts/test.sh` and a syntax check of the shell scripts
 `Tests/AgentWakeContractTests/IntegrationContractTests` covers what AgentWake
 promises to the agents and to the user's files:
 
-- The adapter reduces Claude Code and Codex payloads to identifiers only.
+- The adapter reduces Claude Code, Codex and Antigravity CLI payloads to activity metadata.
 - The built adapter binary, run as an agent would run it, carries a turn from
   hook to hold and back, prints nothing and always exits 0.
 - A forwarded Codex `notify` program survives the adapter exiting.
@@ -51,9 +51,18 @@ promises to the agents and to the user's files:
 
 The setup tests use temporary agent directories. They cover unchanged
 upgrades, selection, preview invalidation, symlink changes and backups.
-The adapter contract runs both reviewed commands against temporary files and
+The adapter contract runs all three agents’ reviewed commands against temporary files and
 checks that verification survives a settings reload. A start alone, a stop
 from another turn and a legacy completion are insufficient.
+
+For a live Antigravity CLI check, use an isolated copy of the app, copy the
+reviewed hook definitions into a disposable workspace’s `.agents/hooks.json`
+and pass the reviewed CLI settings to `agy --no-server --sandbox --settings <file>`.
+Use the same `AGENTWAKE_APP_SUPPORT_DIR` for the app and CLI. Check the test
+app’s PID in `pmset -g assertions` during generation, after Esc, on an immediate
+follow-up and during a background command. A terminal at its prompt should
+release the assertion once the last task ends. Repeat with `agy -p` and with
+two overlapping conversations.
 
 The desk tests use a simulated power backend and clock with the real helper
 protocol. They cover no power reading, loss of power, a failed restore across a

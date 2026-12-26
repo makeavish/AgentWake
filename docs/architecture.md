@@ -8,7 +8,7 @@ This describes v0.5. See the [user guide](user-guide.md) for setup, recovery and
 AgentWake answers one question: is a turn in progress right now?
 
 "In progress" means an agent is working on something you asked for. An open
-Claude Code or Codex window sitting at its prompt is not work. A model thinking
+terminal sitting at its prompt is not work. A model thinking
 for five minutes without calling a tool is.
 
 ## The parts
@@ -37,7 +37,11 @@ agent ──hook──▶ adapter ──file──▶ spool ──▶ monitor �
 ## Leases
 
 A turn is a lease, keyed by agent, session and turn. Claude Code supplies
-`session_id` and `prompt_id`; Codex supplies `session_id` and `turn_id`.
+`session_id` and `prompt_id`. Codex supplies `session_id` and `turn_id`.
+Antigravity CLI supplies a conversation ID but no turn ID. Its synchronous
+`PreInvocation` hook resets `invocationNum` to zero for each turn. AgentWake
+uses that delivery’s ID for the new turn and ignores events stamped before
+the latest start or end. Child conversations share their root’s lease.
 
 | Event | Effect |
 |---|---|
@@ -77,6 +81,15 @@ Claude Code's `Stop` reports the background tasks still running. Background
 agents keep the session held; a background shell alone holds for 30 minutes.
 
 ### When no end signal arrives
+
+Antigravity CLI 1.6.4 can send `Stop` with `fullyIdle: false` before a
+background command ends. This starts a bounded background hold. The CLI’s
+[status line](https://antigravity.google/docs/cli/statusline/) also reports
+permission waits and returns to idle after Esc. AgentWake keeps only the
+latest status per conversation. It can update existing work, never open a
+lease or change its process. Idle with active tasks or subagents leaves the
+hold intact. The adapter checks the product directory in `transcriptPath`
+without opening the transcript or saving its path.
 
 Claude Code sends no `Stop` when you press Esc. A crash sends nothing at all.
 Three things cover that:
@@ -255,6 +268,8 @@ called for.
 |---|---|---|
 | Claude Code | `~/.claude/settings.json` | Edited with `OrderedJSON`, which keeps key order and number text |
 | Codex | `~/.codex/hooks.json` | Same editor. Deleted on removal if nothing else is in it |
+| Antigravity CLI | `~/.gemini/config/hooks.json` | Named `AgentWake` group of [native hooks](https://antigravity.google/docs/hooks/). Only marked commands are removed |
+| Antigravity CLI | `~/.gemini/antigravity-cli/settings.json` | Adds a silent `statusLine` command if the user has none |
 | Codex, pre-0.4 | `~/.codex/config.toml` | Removal only: the marked block is cut out and the previous `notify` restored |
 
 Startup never installs or repairs agent files. The setup review records each

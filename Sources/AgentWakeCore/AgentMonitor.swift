@@ -345,8 +345,10 @@ public final class AgentMonitor: AppLifecycleComponent {
         guard let spool else {
             return
         }
-        let timestamp = now()
         let deliveries = spool.drainNamed()
+        // A hook can publish during the drain. Use a timestamp that includes
+        // every delivered event, so quick successive hooks stay ordered.
+        let timestamp = now()
         previewPipe?.collect()
         for (name, event) in deliveries {
             let preview = previewPipe?.take(name)

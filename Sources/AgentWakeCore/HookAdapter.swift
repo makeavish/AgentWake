@@ -559,6 +559,13 @@ public final class HookAdapterRunner {
         return HookAdapterRunResult()
     }
 
+    public func runAntigravityHook(stdin: Data, context: HookAdapterContext) -> HookAdapterRunResult {
+        if let event = try? HookAdapterMapper.antigravityEvent(from: stdin, context: context) {
+            try? deliver(event, stdin)
+        }
+        return HookAdapterRunResult()
+    }
+
     /// Passes the notification on to the program the user had configured before
     /// AgentWake. It inherits this process's output streams and is not waited
     /// for, so it behaves as if Codex had started it directly.

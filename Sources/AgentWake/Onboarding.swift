@@ -36,7 +36,7 @@ struct Onboarding: View {
                 Text("Let your agents finish.")
                     .font(.system(size: 33, weight: .semibold)).tracking(-0.9)
                     .accessibilityAddTraits(.isHeader).accessibilityFocused($heading)
-                Text("With the lid open, your Mac stays awake\nwhile Claude Code or Codex works.\nWhen the work ends, it can sleep again.")
+                Text("With the lid open, your Mac stays awake\nwhile your local agents work.\nWhen the work ends, it can sleep again.")
                     .font(.system(size: 16)).lineSpacing(3)
                     .foregroundStyle(Color.subtext).multilineTextAlignment(.center)
             }
@@ -61,9 +61,9 @@ struct Onboarding: View {
                             AgentMark(agent: agent)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(agent.displayName).font(.system(size: 14, weight: .semibold))
-                                Text(agent == .claudeCode
-                                     ? "Verify the connection in a new local session."
-                                     : "Review the commands in Codex with /hooks.")
+                                Text(agent == .codexCLI
+                                     ? "Review the commands in Codex with /hooks."
+                                     : "Verify the connection in a new local session.")
                                     .foregroundStyle(Color.subtext).font(.system(size: 12))
                             }
                             Spacer()

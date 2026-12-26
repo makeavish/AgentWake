@@ -129,6 +129,23 @@ struct TaskPreviewTests {
         }
     }
 
+    @Test func antigravityOnlyPreviewsTheTopLevelMessage() throws {
+        let h = try Harness()
+        try h.enable(true)
+        h.monitor.start()
+        let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli")
+        let root = UUID().uuidString.lowercased()
+        for (id, number, message) in [(root, 0, "first prompt"), (UUID().uuidString.lowercased(), 0, "child"), (root, 1, "follow-up")] {
+            let input = """
+                {"hookEventName":"PreInvocation","invocationNum":\(number),"conversationId":"\(id)",
+                "rootConversationId":"\(root)","transcriptPath":"/antigravity-cli/brain/\(id)/log","lastUserInput":"\(message)"}
+                """
+            _ = h.runner.runAntigravityHook(stdin: Data(input.utf8), context: context)
+            h.monitor.poll()
+            #expect(Array(h.live.values) == ["first prompt"])
+        }
+    }
+
     @Test func unexpectedFilesAtPipePathAreNeitherReadNorReplaced() throws {
         let h = try Harness()
         try h.enable(true)

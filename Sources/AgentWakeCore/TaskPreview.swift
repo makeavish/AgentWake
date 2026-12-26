@@ -109,9 +109,16 @@ final class TaskPreviewPipe {
         guard fd >= 0 else { return }
         defer { close(fd) }
         guard fstat(fd, &info) == 0, isPrivatePipe(info), fcntl(fd, F_SETNOSIGPIPE, 1) == 0,
-              let payload = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
-              payload["hook_event_name"] as? String == "UserPromptSubmit",
-              let prompt = payload["prompt"] as? String, let preview = TaskPreview(prompt) else { return }
+              let payload = try? JSONSerialization.jsonObject(with: input) as? [String: Any] else { return }
+        let prompt: String?
+        if agent == .antigravityCLI {
+            guard payload["hookEventName"] as? String == "PreInvocation", payload["invocationNum"] as? Int == 0 else { return }
+            prompt = payload["lastUserInput"] as? String
+        } else {
+            guard payload["hook_event_name"] as? String == "UserPromptSubmit" else { return }
+            prompt = payload["prompt"] as? String
+        }
+        guard let prompt, let preview = TaskPreview(prompt) else { return }
 
         let bytes = Data("\(name)\t\(preview.text)".utf8)
         guard bytes.count <= frameSize else { return }

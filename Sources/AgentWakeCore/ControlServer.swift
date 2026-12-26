@@ -370,7 +370,7 @@ public struct DefaultControlCommandRouter: ControlCommandRouting {
         listProvider: @escaping () -> String = { "No sessions reported" },
         pauseHandler: @escaping (TimeInterval, Date) throws -> Void = { _, _ in },
         releaseNowHandler: @escaping (Date) throws -> Void = { _ in },
-        integrationsListProvider: @escaping () -> String = { "Integrations: claude-code, codex-cli" },
+        integrationsListProvider: @escaping () -> String = { "Integrations: " + AgentKind.allCases.map(\.id).joined(separator: ", ") },
         integrationsStatusProvider: @escaping () -> String = { "Integration setup pending" },
         integrationRemoveHandler: @escaping (String, Date) throws -> String = { agentID, _ in "Remove integration requested: \(agentID)" },
         integrationEnableAutoHandler: @escaping (String, Date) throws -> String = { agentID, _ in "Auto-integration enabled: \(agentID)" },
