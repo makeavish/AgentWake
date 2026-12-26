@@ -107,6 +107,9 @@ struct ConnectionPage: View {
                     case .started(let otherStop):
                         Text(otherStop ? "A different turn ended. Waiting for the matching Stop." : "Start received. Waiting for this task to finish.")
                             .foregroundStyle(Color.ink).fontWeight(.medium)
+                    case .waiting where agent == .antigravityCLI:
+                        Text("Run a short task in the Antigravity CLI or a connected T3 Code profile. Let the reply finish.")
+                            .fixedSize(horizontal: false, vertical: true)
                     default:
                         Text(agent == .codexCLI
                              ? "Open /hooks in Codex. Check and trust each matching entry, including UserPromptSubmit and Stop. Run a short task."

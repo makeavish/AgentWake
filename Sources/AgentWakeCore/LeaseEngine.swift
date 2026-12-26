@@ -177,6 +177,7 @@ public struct SessionLease: Equatable, Identifiable, Sendable {
     /// agy sends synchronous hooks with no turn ID. An older delivery must
     /// never cross a later start or end in the same conversation.
     var antigravityBoundary: Date?
+    var acpTurn: T3Antigravity?
 
     public var hasOpenWork: Bool {
         !turns.isEmpty || !subagents.isEmpty || background != nil || holdWhileOpen
@@ -702,8 +703,7 @@ public final class LeaseEngine {
 
     private func acceptAntigravity(_ event: HookAdapterEvent, sessionID: String, time: Date, now: Date) -> Bool {
         let existing = sessionIndex(agent: event.agent, sessionID: sessionID)
-        // The terminal is a supplement. It may be showing a remote session
-        // or be a different process from the server. Never start work from it.
+        // Terminal and ACP status can only update work opened by native hooks.
         if event.isAntigravityStatus {
             guard let i = existing, sessions[i].hasOpenWork,
                   time >= sessions[i].newestEventTime ?? .distantPast else { return false }
@@ -711,6 +711,11 @@ public final class LeaseEngine {
             case .agentResumed:
                 guard let turn = sessions[i].turns.values.first, case .waitingForUser = turn.state,
                       turn.waitingForTerminalConfirmation else { return false }
+            case .sessionIdle where sessions[i].acpTurn != nil:
+                // The database describes the last observed hook. The poll time
+                // can be later than the next prompt's still-unpublished hook.
+                sessions[i].antigravityBoundary = sessions[i].newestEventTime
+                return true
             case .waitingForUser, .sessionIdle: break
             default: return false
             }
@@ -730,6 +735,9 @@ public final class LeaseEngine {
             guard event.event == .turnStarted, time > sessions[index].lastCloseAt ?? .distantPast else { return false }
         }
         if let boundary = sessions[index].antigravityBoundary, time <= boundary { return false }
+        if !sessions[index].hasOpenWork || event.event == .turnStarted || event.acpTurn != nil {
+            sessions[index].acpTurn = event.acpTurn
+        }
         switch event.event {
         case .turnStarted, .turnFinished, .turnFailed, .turnInterrupted, .sessionIdle:
             sessions[index].antigravityBoundary = time
@@ -800,7 +808,10 @@ public final class LeaseEngine {
 
     private func noteEvent(_ event: HookAdapterEvent, at index: Int, now: Date) {
         let eventTime = min(event.occurredAt ?? now, now)
-        sessions[index].newestEventTime = max(sessions[index].newestEventTime ?? eventTime, eventTime)
+        // A database poll has no hook timestamp of its own.
+        if !event.isAntigravityStatus || sessions[index].acpTurn == nil {
+            sessions[index].newestEventTime = max(sessions[index].newestEventTime ?? eventTime, eventTime)
+        }
         sessions[index].lastEventAt = now
         sessions[index].lastEventKind = event.event
         adoptAncestry(from: event, at: index)
@@ -1014,6 +1025,7 @@ public final class LeaseEngine {
         }
         sessions[index].subagents = [:]
         sessions[index].background = nil
+        sessions[index].acpTurn = nil
         // The whole session ended or was released; nothing from it reopens.
         sessions[index].reopenableAfter = [:]
         if !keepManualHold {

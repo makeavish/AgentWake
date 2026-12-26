@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import AgentWakeCore
 
@@ -238,6 +239,100 @@ struct SetupTests {
         try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
         #expect(try OrderedJSON.parse(Data(contentsOf: hooks)) == OrderedJSON.parse(Data(original.utf8)))
         #expect(try OrderedJSON.parse(Data(contentsOf: settings)) == OrderedJSON.parse(Data(preferences.utf8)))
+    }
+
+    @Test func existingAntigravityConnectionCanAddAndRemoveT3Profiles() throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        let original = try s.manager.review(.antigravityCLI)
+        try s.manager.connect([original])
+        let providers = s.root.appendingPathComponent(".t3/userdata/providers/antigravity")
+        let profile = providers.appendingPathComponent(String(repeating: "b", count: 64))
+        let hooks = profile.appendingPathComponent("config/hooks.json")
+        let other = #"{"Other":{"Stop":[{"command":"keep-me"}]}}"#
+        try s.write(other, at: hooks)
+        try s.write("", at: profile.appendingPathComponent("antigravity-acp/installation_id"))
+        let stale = try s.manager.review(.antigravityCLI)
+        let second = providers.appendingPathComponent(String(repeating: "a", count: 64))
+        try s.write("", at: second.appendingPathComponent("antigravity-acp/installation_id"))
+        let linked = providers.appendingPathComponent(String(repeating: "c", count: 64))
+        try s.write("", at: linked.appendingPathComponent("antigravity-acp/installation_id"))
+        try FileManager.default.createSymbolicLink(at: linked.appendingPathComponent("config"),
+                                                   withDestinationURL: s.root)
+        #expect(throws: IntegrationManagerError.fileChanged) { try s.manager.connect([stale]) }
+        let repair = try s.manager.review(.antigravityCLI)
+        #expect(repair.files.filter(\.changes).map(\.url) == [second.appendingPathComponent("config/hooks.json"), hooks])
+        #expect(try String(contentsOf: hooks, encoding: .utf8) == other)
+        try s.manager.connect([repair])
+        #expect(try !s.manager.review(.antigravityCLI).needsChanges)
+        #expect(try OrderedJSON.parse(Data(contentsOf: hooks))["AgentWake"]?["Stop"]?.elements?.first?["command"] == .string(repair.command))
+        try FileManager.default.removeItem(at: second.appendingPathComponent("antigravity-acp"))
+        try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
+        #expect(try OrderedJSON.parse(Data(contentsOf: hooks)) == OrderedJSON.parse(Data(other.utf8)))
+        #expect(!FileManager.default.fileExists(atPath: second.appendingPathComponent("config/hooks.json").path))
+    }
+
+    @Test func t3CancellationAndPermissionWaitsFollowOnlyTheCurrentTurn() throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        let profile = s.root.appendingPathComponent(".t3/userdata/providers/antigravity/" + String(repeating: "a", count: 64))
+        let acp = profile.appendingPathComponent("antigravity-acp")
+        try FileManager.default.createDirectory(at: acp, withIntermediateDirectories: true)
+        try s.manager.connect([s.manager.review(.antigravityCLI)])
+        let id = UUID().uuidString.lowercased()
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_open(acp.appendingPathComponent("conversation_summaries.db").path, &db) == SQLITE_OK)
+        func execute(_ sql: String) throws {
+            try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        try execute("""
+            CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, app_data_dir, step_count,
+                status, not_fully_idle, has_waiting_steps);
+            INSERT INTO conversation_summaries VALUES('\(id)', 'antigravity-acp', 3, 'CASCADE_RUN_STATUS_IDLE', 0, 0);
+            """)
+        let spool = EventSpool(paths: s.paths)
+        let monitor = AgentMonitor(spool: spool, settingsProvider: { s.store.settings })
+        let installation = try #require(s.store.settings.integrationStates[AgentKind.antigravityCLI.id]?.updatedAt)
+        let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli", processID: getpid())
+        func start(steps: Int) throws -> HookAdapterEvent {
+            let input = #"{"hookEventName":"PreInvocation","conversationId":"\#(id)","transcriptPath":"\#(acp.path)/brain/\#(id)/logs/t","invocationNum":0,"initialNumSteps":\#(steps)}"#
+            return try #require(try HookAdapterMapper.antigravityEvent(from: Data(input.utf8), context: context))
+        }
+        try spool.write(start(steps: 4))
+        monitor.poll()
+        #expect(monitor.aggregateHoldState.shouldHold) // The preceding turn's idle row is stale.
+        #expect(monitor.connectionCheck(.antigravityCLI, installedAt: installation) == .started(otherStop: false))
+        try execute("UPDATE conversation_summaries SET step_count=5, status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1, has_waiting_steps=1")
+        monitor.poll()
+        #expect(monitor.sessions.first?.turns.values.first?.waitingForTerminalConfirmation == true)
+        try execute("UPDATE conversation_summaries SET has_waiting_steps=0")
+        monitor.poll()
+        #expect(monitor.sessions.first?.lastEventKind == .agentResumed)
+        try execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE', has_waiting_steps=0")
+        monitor.poll()
+        #expect(monitor.aggregateHoldState.shouldHold)
+        // A follow-up hook can be stamped before the idle poll but published after it.
+        let followUp = try start(steps: 6)
+        try execute("UPDATE conversation_summaries SET not_fully_idle=0")
+        monitor.poll()
+        #expect(!monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.sessions.first?.lastCloseReason == .idle)
+        #expect(monitor.sessions.first?.acpTurn == nil)
+        #expect(monitor.connectionCheck(.antigravityCLI, installedAt: installation) == .waiting)
+        try spool.write(followUp)
+        monitor.poll()
+        #expect(monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.sessions.first?.acpTurn?.minimumSteps == 6)
+        // A final Stop being published when the row goes idle must still verify.
+        try execute("UPDATE conversation_summaries SET step_count=7")
+        let finish = Date()
+        let stop = HookAdapterEvent(agent: .antigravityCLI, host: context.host, event: .turnFinished,
+                                    pid: getpid(), integrationSessionId: id, backgroundOtherTasks: 0, occurredAt: finish)
+        try spool.write(stop, beforePublish: { _ in monitor.poll() })
+        monitor.poll()
+        #expect(monitor.sessions.first?.lastCloseReason == .finished)
+        #expect(monitor.connectionCheck(.antigravityCLI, installedAt: installation) == .verified(finish))
     }
 
     @Test func antigravityNeverReplacesCustomCommandsEvenAfterReview() throws {

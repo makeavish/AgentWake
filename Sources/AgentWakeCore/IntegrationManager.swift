@@ -609,9 +609,15 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
 
     private func antigravitySteps(_ operation: IntegrationPatchOperation, at locations: IntegrationInstallLocations) throws -> [Step] {
         let config = AntigravityConfig(adapterPath: locations.adapterPath)
-        return try [locations.antigravityHooksURL, locations.antigravitySettingsURL].map { url in
+        let profiles = try T3Antigravity.profiles(beside: locations.geminiHome, removing: operation == .remove)
+        let files = [locations.antigravityHooksURL, locations.antigravitySettingsURL]
+            + profiles.map { $0.appendingPathComponent("config/hooks.json") }
+        return try files.map { url in
             let data = try readConfigDataIfPresent(at: url)
-            let plan = try config.plan(operation, data: data, status: url == locations.antigravitySettingsURL)
+            var plan = try config.plan(operation, data: data, status: url == locations.antigravitySettingsURL)
+            if url != locations.antigravityHooksURL && url != locations.antigravitySettingsURL {
+                plan.dryRunDiff = ["Track Antigravity in T3 Code. Check the active task’s local status for approvals and cancellations."]
+            }
             return Step(url: url, currentData: data, plan: plan)
         }
     }
