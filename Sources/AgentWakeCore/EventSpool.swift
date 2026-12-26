@@ -68,6 +68,11 @@ public struct EventSpool: Sendable {
         drainNamed().map(\.event)
     }
 
+    var hasPendingDelivery: Bool {
+        let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path)
+        return names?.contains { $0.hasPrefix(".tmp-") || $0.hasSuffix(".json") } == true
+    }
+
     /// The filename identifies one delivery, even across concurrent hooks
     /// whose agent-supplied session, turn, or event IDs are missing or reused.
     func drainNamed() -> [(name: String, event: HookAdapterEvent)] {
