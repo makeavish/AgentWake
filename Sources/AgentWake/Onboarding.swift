@@ -61,9 +61,7 @@ struct Onboarding: View {
                             AgentMark(agent: agent)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(agent.displayName).font(.system(size: 14, weight: .semibold))
-                                Text(agent == .codexCLI
-                                     ? "Review the commands in Codex with /hooks."
-                                     : "Verify the connection in a new local session.")
+                                Text(instructions(for: agent))
                                     .foregroundStyle(Color.subtext).font(.system(size: 12))
                             }
                             Spacer()
@@ -88,5 +86,14 @@ struct Onboarding: View {
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
         }.padding(.horizontal, 26).padding(.top, 48).padding(.bottom, 22)
+    }
+
+    private func instructions(for agent: AgentKind) -> String {
+        switch agent {
+        case .claudeCode: "Verify the connection in a new local session."
+        case .codexCLI: "Review the commands in Codex with /hooks."
+        case .antigravityCLI: "Follow tasks in the terminal and local T3 Code profiles."
+        case .antigravityDesktop: "Follow local tasks in the Antigravity app. The IDE is excluded."
+        }
     }
 }

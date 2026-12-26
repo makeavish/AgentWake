@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct AgentWakeSettings: Codable, Equatable, Sendable {
@@ -84,13 +85,35 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
         addAntigravityIfMissing()
     }
 
-    /// Also offer the new agent to existing users. This doesn't install hooks or
-    /// rewrite their settings file just because they opened the new version.
+    /// Offer both connections on upgrade without installing anything or
+    /// rewriting settings on launch. Neither connection opts in to the other.
     mutating func addAntigravityIfMissing() {
-        let id = AgentKind.antigravityCLI.id
-        if !agents.contains(where: { $0.id == id }), !customAgents.contains(where: { $0.id == id }) {
-            agents.append(.antigravity)
+        for agent in [AgentConfiguration.antigravity, .antigravityDesktop] {
+            if !agents.contains(where: { $0.id == agent.id }), !customAgents.contains(where: { $0.id == agent.id }) {
+                agents.append(agent)
+            }
         }
+    }
+
+    /// Hooks must never create, repair or follow a link to a settings file.
+    static func forHook(at paths: AgentWakePaths) -> AgentWakeSettings? {
+        let fd = open(paths.settingsURL.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+              info.st_size > 0, info.st_size <= 1_048_576,
+              let data = try? file.read(upToCount: Int(info.st_size)), data.count == info.st_size,
+              let settings = try? JSONDecoder().decode(AgentWakeSettings.self, from: data) else { return nil }
+        return settings
+    }
+
+    func monitorsHooks(for agent: AgentKind) -> Bool {
+        // The same four global hooks fire for both Antigravity products.
+        // Only an explicitly connected product may publish or consume events.
+        agents.contains { $0.id == agent.id && $0.isEnabled }
+            && integrationSuppressions[agent.id]?.doNotAutoInstall != true
+            && (!agent.isAntigravity || integrationStates[agent.id]?.status == .installed)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -133,6 +156,10 @@ public struct AgentConfiguration: Codable, Equatable, Sendable {
     static let antigravity = AgentConfiguration(
         id: AgentKind.antigravityCLI.id, displayName: AgentKind.antigravityCLI.displayName, executableNames: ["agy"]
     )
+    static let antigravityDesktop = AgentConfiguration(
+        id: AgentKind.antigravityDesktop.id, displayName: AgentKind.antigravityDesktop.displayName,
+        executableNames: ["language_server"]
+    )
 
     public static let v1Defaults = [
         AgentConfiguration(
@@ -145,7 +172,8 @@ public struct AgentConfiguration: Codable, Equatable, Sendable {
             displayName: "Codex CLI",
             executableNames: ["codex"]
         ),
-        antigravity
+        antigravity,
+        antigravityDesktop
     ]
 }
 

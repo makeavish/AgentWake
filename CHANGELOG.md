@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.0 - 2026-12-26
+
+- Connect **Antigravity Desktop** in **Settings → Agents**. AgentWake follows local work, questions and cancellations while the app stays open. Desktop and the CLI share one set of hooks. Connect, pause or disconnect each independently.
+
 ## v0.6.1 - 2026-12-26
 
 - Detect Antigravity tasks in local T3 Code profiles. AgentWake follows approval prompts and cancellations even when the agent process stays open. If you already connected Antigravity CLI, use **Settings → Agents → Check Files → Review Repair…** to add T3’s hooks.

@@ -177,7 +177,7 @@ public struct SessionLease: Equatable, Identifiable, Sendable {
     /// agy sends synchronous hooks with no turn ID. An older delivery must
     /// never cross a later start or end in the same conversation.
     var antigravityBoundary: Date?
-    var acpTurn: T3Antigravity?
+    var antigravityTurn: AntigravityTurn?
 
     public var hasOpenWork: Bool {
         !turns.isEmpty || !subagents.isEmpty || background != nil || holdWhileOpen
@@ -237,7 +237,7 @@ public final class LeaseEngine {
         let eventTime = min(event.occurredAt ?? now, now)
         let sessionID = sessionIdentifier(for: event)
         let turnID = turnIdentifier(for: event)
-        if event.agent == .antigravityCLI,
+        if event.agent.isAntigravity,
            !acceptAntigravity(event, sessionID: sessionID, time: eventTime, now: now) { return }
         // Codex runs PostModelRequest asynchronously. It can be stamped after
         // Stop for the very response that ended the turn. Ignore it before it
@@ -566,7 +566,7 @@ public final class LeaseEngine {
 
                 // agy starts child processes to repaint the terminal even
                 // while a question remains unanswered. It reports approvals.
-                if sessions[index].agent != .antigravityCLI, case .waitingForUser(let since) = turn.state,
+                if !sessions[index].agent.isAntigravity, case .waitingForUser(let since) = turn.state,
                    let newestStart = processEvidence?.newestDescendantStart,
                    newestStart > since {
                     // The user answered and the tool is running. No hook reports
@@ -703,7 +703,7 @@ public final class LeaseEngine {
 
     private func acceptAntigravity(_ event: HookAdapterEvent, sessionID: String, time: Date, now: Date) -> Bool {
         let existing = sessionIndex(agent: event.agent, sessionID: sessionID)
-        // Terminal and ACP status can only update work opened by native hooks.
+        // Terminal and database status can only update work opened by native hooks.
         if event.isAntigravityStatus {
             guard let i = existing, sessions[i].hasOpenWork,
                   time >= sessions[i].newestEventTime ?? .distantPast else { return false }
@@ -711,7 +711,7 @@ public final class LeaseEngine {
             case .agentResumed:
                 guard let turn = sessions[i].turns.values.first, case .waitingForUser = turn.state,
                       turn.waitingForTerminalConfirmation else { return false }
-            case .sessionIdle where sessions[i].acpTurn != nil:
+            case .sessionIdle where sessions[i].antigravityTurn != nil:
                 // The database describes the last observed hook. The poll time
                 // can be later than the next prompt's still-unpublished hook.
                 sessions[i].antigravityBoundary = sessions[i].newestEventTime
@@ -735,8 +735,8 @@ public final class LeaseEngine {
             guard event.event == .turnStarted, time > sessions[index].lastCloseAt ?? .distantPast else { return false }
         }
         if let boundary = sessions[index].antigravityBoundary, time <= boundary { return false }
-        if !sessions[index].hasOpenWork || event.event == .turnStarted || event.acpTurn != nil {
-            sessions[index].acpTurn = event.acpTurn
+        if !sessions[index].hasOpenWork || event.event == .turnStarted || event.antigravityTurn != nil {
+            sessions[index].antigravityTurn = event.antigravityTurn
         }
         switch event.event {
         case .turnStarted, .turnFinished, .turnFailed, .turnInterrupted, .sessionIdle:
@@ -762,7 +762,7 @@ public final class LeaseEngine {
     private func turnIdentifier(for event: HookAdapterEvent) -> String? {
         // Each invocation zero is a fresh turn, even after a missing Stop.
         // Subsequent unnamed tool and end events use the one open turn.
-        if event.agent == .antigravityCLI, event.event == .turnStarted { return event.eventID }
+        if event.agent.isAntigravity, event.event == .turnStarted { return event.eventID }
         guard let turnID = event.turnID, !turnID.isEmpty else {
             return nil
         }
@@ -809,7 +809,7 @@ public final class LeaseEngine {
     private func noteEvent(_ event: HookAdapterEvent, at index: Int, now: Date) {
         let eventTime = min(event.occurredAt ?? now, now)
         // A database poll has no hook timestamp of its own.
-        if !event.isAntigravityStatus || sessions[index].acpTurn == nil {
+        if !event.isAntigravityStatus || sessions[index].antigravityTurn == nil {
             sessions[index].newestEventTime = max(sessions[index].newestEventTime ?? eventTime, eventTime)
         }
         sessions[index].lastEventAt = now
@@ -919,7 +919,7 @@ public final class LeaseEngine {
         guard canOpen else {
             return nil
         }
-        if !isExplicitStart, sessions[index].agent != .antigravityCLI,
+        if !isExplicitStart, !sessions[index].agent.isAntigravity,
            let lastCloseAt = sessions[index].lastCloseAt,
            now.timeIntervalSince(lastCloseAt) < policy.lateEventWindow {
             return nil
@@ -1025,7 +1025,7 @@ public final class LeaseEngine {
         }
         sessions[index].subagents = [:]
         sessions[index].background = nil
-        sessions[index].acpTurn = nil
+        sessions[index].antigravityTurn = nil
         // The whole session ended or was released; nothing from it reopens.
         sessions[index].reopenableAfter = [:]
         if !keepManualHold {
@@ -1060,7 +1060,7 @@ public final class LeaseEngine {
             return
         }
 
-        if agentTasks == 0 && (event.agent != .antigravityCLI || event.backgroundAgentTasks != nil) {
+        if agentTasks == 0 && (!event.agent.isAntigravity || event.backgroundAgentTasks != nil) {
             // The agent's own count is authoritative; drop subagents we missed the end of.
             sessions[index].subagents = [:]
         }

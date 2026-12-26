@@ -1,9 +1,10 @@
 import Foundation
 import SQLite3
 
-/// T3 starts agy acp with a separate Gemini home for each provider.
-struct T3Antigravity: Codable, Equatable, Sendable {
-    let profileID: String
+/// Only native hooks can associate a running conversation with a status row.
+/// Desktop uses the connected Gemini home. T3 uses one profile per provider.
+struct AntigravityTurn: Codable, Equatable, Sendable {
+    let profileID: String?
     let minimumSteps: Int
     private static let directory = ".t3/userdata/providers/antigravity"
 
@@ -11,7 +12,7 @@ struct T3Antigravity: Codable, Equatable, Sendable {
         name.utf8.count == 64 && name.allSatisfy(\.isHexDigit)
     }
 
-    static func profile(in path: String, suffix: String) -> String? {
+    static func t3Profile(in path: String, suffix: String) -> String? {
         guard let range = path.range(of: "/antigravity-acp" + suffix) else { return nil }
         let profile = URL(fileURLWithPath: String(path[..<range.lowerBound]))
         guard profile.deletingLastPathComponent().path.hasSuffix("/" + directory),
@@ -19,7 +20,7 @@ struct T3Antigravity: Codable, Equatable, Sendable {
         return profile.lastPathComponent
     }
 
-    static func profiles(beside geminiHome: URL, removing: Bool) throws -> [URL] {
+    static func t3Profiles(beside geminiHome: URL, removing: Bool) throws -> [URL] {
         let root = geminiHome.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(directory)
         let fm = FileManager.default
         guard fm.fileExists(atPath: root.path) else { return [] }
@@ -41,23 +42,39 @@ struct T3Antigravity: Codable, Equatable, Sendable {
         }
     }
 
-    /// ACP can cancel or reject a tool without sending Stop. Consult only
-    /// the run flags for an already open turn. agy writes them asynchronously,
+    /// Desktop and ACP can cancel without Stop. Read only the run flags
+    /// for a turn we already know about. The database updates asynchronously,
     /// so the previous turn's idle row must not end the next prompt.
-    func status(beside geminiHome: URL, conversation: String) -> HookAdapterEventKind? {
+    func status(for agent: AgentKind, in geminiHome: URL, conversation: String) -> HookAdapterEventKind? {
         // Resolve the home only. SQLite must reject links anywhere below it,
         // including a replacement database or a redirected provider profile.
         let home = geminiHome.deletingLastPathComponent()
-        guard Self.validID(profileID), minimumSteps > 0,
+        guard minimumSteps > 0, UUID(uuidString: conversation) != nil,
               let base = try? home.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath else { return nil }
-        let file = URL(fileURLWithPath: base).appendingPathComponent(Self.directory)
-            .appendingPathComponent(profileID).appendingPathComponent("antigravity-acp/conversation_summaries.db")
+        let root = URL(fileURLWithPath: base)
+        let file: URL
+        let product: String
+        switch (agent, profileID) {
+        case (.antigravityDesktop, nil):
+            product = "antigravity"
+            file = root.appendingPathComponent(geminiHome.lastPathComponent)
+                .appendingPathComponent("antigravity/conversation_summaries.db")
+        case (.antigravityCLI, let profile?) where Self.validID(profile):
+            product = "antigravity-acp"
+            file = root.appendingPathComponent(Self.directory).appendingPathComponent(profile)
+                .appendingPathComponent("antigravity-acp/conversation_summaries.db")
+        default: return nil
+        }
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else { return nil }
+        // Desktop 2.43.1 has no has_waiting_steps. A running row there
+        // cannot tell us whether the user approved a tool or answered a question.
+        let waitingColumn = agent == .antigravityDesktop ? "0" : "has_waiting_steps"
         let query = """
-            SELECT status, not_fully_idle, has_waiting_steps FROM conversation_summaries
-            WHERE conversation_id = ? AND app_data_dir = 'antigravity-acp' AND step_count >= ?
+            SELECT status, not_fully_idle, \(waitingColumn) FROM conversation_summaries
+            WHERE conversation_id = ? AND app_data_dir = '\(product)'
+              AND typeof(step_count) = 'integer' AND step_count >= ?
             """
         return conversation.withCString { id in
             var statement: OpaquePointer?
@@ -71,7 +88,8 @@ struct T3Antigravity: Codable, Equatable, Sendable {
                   sqlite3_column_type(statement, 2) == SQLITE_INTEGER else { return nil }
             let waiting = sqlite3_column_int(statement, 2) != 0
             switch String(cString: status) {
-            case "CASCADE_RUN_STATUS_RUNNING": return waiting ? .waitingForUser : .agentResumed
+            case "CASCADE_RUN_STATUS_RUNNING" where agent == .antigravityCLI:
+                return waiting ? .waitingForUser : .agentResumed
             case "CASCADE_RUN_STATUS_IDLE" where !waiting && sqlite3_column_int(statement, 1) == 0: return .sessionIdle
             default: return nil
             }

@@ -112,6 +112,9 @@ struct AgentMark: View {
             case .antigravityCLI:
                 Image(systemName: "sparkle").font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Color(rgb: 0x4285f4))
+            case .antigravityDesktop:
+                Image(systemName: "display").font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(rgb: 0x4285f4))
             }
         }
         .frame(width: 25, height: 25)

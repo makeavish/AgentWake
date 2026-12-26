@@ -61,7 +61,7 @@ struct ConnectionPage: View {
                     Button("What stays on this Mac?") { privacy = true }
                         .buttonStyle(QuietButton())
                         .popover(isPresented: $privacy) {
-                            Text("Event type and time, agent and host, session and process IDs, task counts and a salted folder hash. Disconnect an agent in Settings to remove its AgentWake hooks.")
+                            Text("Event type and time, agent and host, session and process IDs, task counts and a salted folder hash. Disconnect an agent in Settings to remove hooks that no other connection uses.")
                                 .frame(width: 264, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(16)
                         }
                 }
@@ -110,6 +110,9 @@ struct ConnectionPage: View {
                     case .waiting where agent == .antigravityCLI:
                         Text("Run a short task in the Antigravity CLI or a connected T3 Code profile. Let the reply finish.")
                             .fixedSize(horizontal: false, vertical: true)
+                    case .waiting where agent == .antigravityDesktop:
+                        Text("In Antigravity, choose This Computer. Ask a short question in a new conversation and let the reply finish.")
+                            .fixedSize(horizontal: false, vertical: true)
                     default:
                         Text(agent == .codexCLI
                              ? "Open /hooks in Codex. Check and trust each matching entry, including UserPromptSubmit and Stop. Run a short task."
@@ -120,6 +123,10 @@ struct ConnectionPage: View {
             } else {
                 ForEach(review.files, id: \.url) { file in
                     fileChange(file, review: review)
+                }
+                if agent == .antigravityDesktop {
+                    Text("To detect cancellations, AgentWake reads the active conversation’s status from Antigravity’s local database.")
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !verified {
@@ -154,7 +161,7 @@ struct ConnectionPage: View {
             if file.url.path != file.target.path {
                 Text("Linked to \(file.target.compactPath)").textSelection(.enabled)
             }
-            if review.agent == .antigravityCLI {
+            if review.agent.isAntigravity {
                 Text(file.summary.joined(separator: " "))
             } else if !file.changes {
                 Text("The commands already match. No edits needed.")

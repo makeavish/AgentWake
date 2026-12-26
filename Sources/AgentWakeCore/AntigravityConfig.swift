@@ -77,7 +77,7 @@ struct AntigravityConfig {
             case .remove:
                 root[key] = remainder
             }
-            action = "Track model calls, tool activity and completion in local CLI sessions."
+            action = "Desktop and CLI share these hooks. AgentWake tracks only the products you connect."
         }
         let patched: Data
         if root[key] == existing {

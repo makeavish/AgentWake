@@ -4,9 +4,14 @@ public enum AgentKind: String, Codable, CaseIterable, Equatable, Hashable, Ident
     case claudeCode = "claude-code"
     case codexCLI = "codex-cli"
     case antigravityCLI = "antigravity-cli"
+    case antigravityDesktop = "antigravity-desktop"
 
     public var id: String {
         rawValue
+    }
+
+    public var isAntigravity: Bool {
+        self == .antigravityCLI || self == .antigravityDesktop
     }
 
     public var displayName: String {
@@ -17,6 +22,8 @@ public enum AgentKind: String, Codable, CaseIterable, Equatable, Hashable, Ident
             "Codex CLI"
         case .antigravityCLI:
             "Antigravity CLI"
+        case .antigravityDesktop:
+            "Antigravity Desktop"
         }
     }
 
@@ -28,6 +35,8 @@ public enum AgentKind: String, Codable, CaseIterable, Equatable, Hashable, Ident
             ["codex", "codex-aarch64-apple-darwin", "codex-x86_64-apple-darwin"]
         case .antigravityCLI:
             ["agy"]
+        case .antigravityDesktop:
+            ["language_server"]
         }
     }
 

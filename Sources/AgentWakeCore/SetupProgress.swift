@@ -87,7 +87,7 @@ struct TurnCheck {
             starts[key] = time
             mismatchedStop = false
         case .turnFinished:
-            if event.agent == .antigravityCLI, event.backgroundOtherTasks != 0 { return false }
+            if event.agent.isAntigravity, event.backgroundOtherTasks != 0 { return false }
             // Some Claude versions include prompt_id only on submit. An
             // unnamed Stop is evidence only with one unambiguous start in
             // that session. Never use it to match a different explicit ID.

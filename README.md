@@ -4,7 +4,7 @@
 
 <h1>AgentWake</h1>
 
-<p><strong>Keep your Mac awake while Claude Code, Codex or Antigravity CLI works. Let it sleep when the work ends.</strong></p>
+<p><strong>Keep your Mac awake while Claude Code, Codex or Antigravity works. Let it sleep when the work ends.</strong></p>
 
 <p>A menu bar app for local agent sessions. No account, no telemetry.<br/>
 Your display can turn off while your agent keeps going.</p>
@@ -48,11 +48,13 @@ AgentWake keeps your Mac awake until **both** tasks finish. You can leave the te
 
 Click **Choose Agents**. We recommend turning on **Open at login** so AgentWake is ready when you sign in. It’s optional and you can change it later in **Settings → General**.
 
-1. Select any combination of Claude Code, Codex and Antigravity CLI (`agy`). **Review Changes** shows the proposed edits before AgentWake writes to your agent files.
-2. Connect your selection. In a new local session, check `/hooks`. In Codex, approve only the AgentWake entries that match the preview.
+1. Choose Claude Code, Codex, Antigravity Desktop or Antigravity CLI (`agy`) in any combination. **Review Changes** shows the proposed edits before AgentWake writes to your agent files.
+2. Connect your selection. In a new local CLI session, check `/hooks`. In Codex, approve only the AgentWake entries that match the preview.
 3. Run a short task in each agent. AgentWake checks for the start and finish of the same turn. **Finish Later** leaves a shortcut in the menu bar.
 
 Already using AgentWake? Your connections and automatic mode preference carry over. Open **Settings → Agents** to check files, verify a connection, or disconnect one agent.
+
+Using **Antigravity Desktop**? Connect it separately from the CLI and start a conversation on **This Computer**. Both connections share one set of hooks. The standalone Antigravity IDE is excluded.
 
 Using Antigravity in **T3 Code**? Start a local Antigravity thread once so T3 creates its profile. In AgentWake, choose **Settings → Agents → Check Files**, then **Review Repair…** for an existing connection. Review the T3 hook path and connect. The next prompt can verify the connection.
 

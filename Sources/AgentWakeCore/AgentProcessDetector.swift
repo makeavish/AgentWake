@@ -98,6 +98,15 @@ public struct AgentProcessDetector: Sendable {
         for kind: AgentKind,
         snapshotsByPID: [Int32: ProcessSnapshot]
     ) -> Bool {
+        if kind == .antigravityDesktop {
+            // The worker sends hooks and owns the tasks. Listing its window
+            // as well would offer two separate holds for one idle app.
+            guard let parentPID = snapshot.parentPID, let parent = snapshotsByPID[parentPID],
+                  let executable = parent.executablePath, executable.hasSuffix(".app/Contents/MacOS/Antigravity")
+            else { return true }
+            let contents = URL(fileURLWithPath: executable).deletingLastPathComponent().deletingLastPathComponent()
+            return snapshot.executablePath != contents.appendingPathComponent("Resources/bin/language_server").path
+        }
         guard kind == .codexCLI, let executablePath = snapshot.executablePath else {
             return false
         }
