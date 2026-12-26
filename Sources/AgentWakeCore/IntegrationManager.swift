@@ -288,7 +288,8 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
                 let home = file.deletingLastPathComponent()
                 locations.codexHooksURL = home.appendingPathComponent("hooks.json")
                 locations.codexConfigURL = home.appendingPathComponent("config.toml")
-            case .antigravityCLI where file.path.hasSuffix("/config/hooks.json"):
+            case .antigravityCLI where file.path.hasSuffix("/config/hooks.json"),
+                 .antigravityDesktop where file.path.hasSuffix("/config/hooks.json"):
                 locations.geminiHome = file.deletingLastPathComponent().deletingLastPathComponent()
             default: break
             }
@@ -311,7 +312,7 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
             command = CodexHooksPatcher.command(adapterPath: locations.adapterPath)
             definitions = try CodexHooksPatcher().installPlan(currentData: Data(), adapterPath: locations.adapterPath).patchedData
             count = HookAdapterMapper.codexHookEventNames.count
-        case .antigravityCLI:
+        case .antigravityCLI, .antigravityDesktop:
             let config = AntigravityConfig(adapterPath: locations.adapterPath)
             command = config.command
             let status = steps.first { $0.url == locations.antigravitySettingsURL }
@@ -336,33 +337,51 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
               !locations.adapterPath.hasPrefix("/Volumes/") else {
             throw IntegrationManagerError.missingAdapter
         }
+        guard Set(approved.map(\.agent)).count == approved.count else { throw IntegrationManagerError.fileChanged }
+        let cli = approved.first { $0.agent == .antigravityCLI }
+        let desktop = approved.first { $0.agent == .antigravityDesktop }
         var targets = Set<URL>()
+        var installs: [IntegrationReview] = []
         for item in approved {
             guard try review(item.agent) == item else { throw IntegrationManagerError.fileChanged }
+            // Desktop's entire edit is the CLI's first file. Apply that edit
+            // once, in either selection order. No other shared target is safe.
+            if item.agent == .antigravityDesktop, let cli {
+                guard item.files.count == 1, item.files.first == cli.files.first,
+                      item.command == cli.command else { throw IntegrationManagerError.fileChanged }
+                continue
+            }
             for file in item.files where !targets.insert(file.target).inserted {
                 throw IntegrationManagerError.fileChanged
             }
+            installs.append(item)
         }
-        for item in approved {
+        for item in installs {
             let steps = try installSteps(for: item.agent, locations: locations)
             guard try steps.map({ try $0.review() }) == item.files else { throw IntegrationManagerError.fileChanged }
-            let changed = try apply(steps, approved: item.files)
-            let id = item.agent.id
+            _ = try apply(steps, approved: item.files)
+            var connections = [item]
+            if item.agent == .antigravityCLI, let desktop { connections.append(desktop) }
             let primary = primaryURL(for: item.agent, locations: locations)
             try settingsStore?.update { settings in
-                settings.integrationSuppressions[id] = nil
-                if let index = settings.agents.firstIndex(where: { $0.id == id }) {
-                    settings.agents[index].isEnabled = true
-                }
-                if changed || settings.integrationStates[id]?.status != .installed
-                    || settings.integrationStates[id]?.settingsFile != primary.path {
-                    settings.integrationStates[id] = IntegrationState(
-                        agentID: id, status: .installed, integrationID: integrationID(for: id),
-                        settingsFile: primary.path, updatedAt: now()
-                    )
+                for connection in connections {
+                    let id = connection.agent.id
+                    settings.integrationSuppressions[id] = nil
+                    if let index = settings.agents.firstIndex(where: { $0.id == id }) {
+                        settings.agents[index].isEnabled = true
+                    }
+                    if connection.needsChanges || settings.integrationStates[id]?.status != .installed
+                        || settings.integrationStates[id]?.settingsFile != primary.path {
+                        settings.integrationStates[id] = IntegrationState(
+                            agentID: id, status: .installed, integrationID: integrationID(for: id),
+                            settingsFile: primary.path, updatedAt: now()
+                        )
+                    }
                 }
             }
-            logStore?.append(kind: .integrationSetup, metadata: ["agentID": id, "status": "installed"])
+            for connection in connections {
+                logStore?.append(kind: .integrationSetup, metadata: ["agentID": connection.agent.id, "status": "installed"])
+            }
         }
     }
 
@@ -602,16 +621,24 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
             locations.claudeSettingsURL
         case .codexCLI:
             locations.codexHooksURL
-        case .antigravityCLI:
+        case .antigravityCLI, .antigravityDesktop:
             locations.antigravityHooksURL
         }
     }
 
-    private func antigravitySteps(_ operation: IntegrationPatchOperation, at locations: IntegrationInstallLocations) throws -> [Step] {
+    private func antigravitySteps(_ operation: IntegrationPatchOperation, for agent: AgentKind,
+                                  at locations: IntegrationInstallLocations) throws -> [Step] {
         let config = AntigravityConfig(adapterPath: locations.adapterPath)
-        let profiles = try T3Antigravity.profiles(beside: locations.geminiHome, removing: operation == .remove)
-        let files = [locations.antigravityHooksURL, locations.antigravitySettingsURL]
-            + profiles.map { $0.appendingPathComponent("config/hooks.json") }
+        let other: AgentKind = agent == .antigravityCLI ? .antigravityDesktop : .antigravityCLI
+        var files: [URL] = []
+        if operation == .install || settingsStore?.settings.integrationStates[other.id]?.status != .installed {
+            files.append(locations.antigravityHooksURL)
+        }
+        if agent == .antigravityCLI {
+            files.append(locations.antigravitySettingsURL)
+            let profiles = try AntigravityTurn.t3Profiles(beside: locations.geminiHome, removing: operation == .remove)
+            files += profiles.map { $0.appendingPathComponent("config/hooks.json") }
+        }
         return try files.map { url in
             let data = try readConfigDataIfPresent(at: url)
             var plan = try config.plan(operation, data: data, status: url == locations.antigravitySettingsURL)
@@ -624,8 +651,8 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
 
     private func installSteps(for agent: AgentKind, locations: IntegrationInstallLocations) throws -> [Step] {
         switch agent {
-        case .antigravityCLI:
-            return try antigravitySteps(.install, at: locations)
+        case .antigravityCLI, .antigravityDesktop:
+            return try antigravitySteps(.install, for: agent, at: locations)
         case .claudeCode:
             let current = try readConfigDataIfPresent(at: locations.claudeSettingsURL)
             let plan = try ClaudeCodeConfigPatcher().installPlan(currentData: current, adapterPath: locations.adapterPath)
@@ -650,8 +677,8 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
 
     private func removalSteps(for agent: AgentKind, locations: IntegrationInstallLocations) throws -> [Step] {
         switch agent {
-        case .antigravityCLI:
-            return try antigravitySteps(.remove, at: locations)
+        case .antigravityCLI, .antigravityDesktop:
+            return try antigravitySteps(.remove, for: agent, at: locations)
         case .claudeCode:
             guard fileManager.fileExists(atPath: locations.claudeSettingsURL.path) else {
                 return []

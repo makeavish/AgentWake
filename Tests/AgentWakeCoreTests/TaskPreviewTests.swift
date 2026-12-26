@@ -129,8 +129,11 @@ struct TaskPreviewTests {
         }
     }
 
-    @Test func antigravityOnlyPreviewsTheTopLevelMessage() throws {
+    @Test(arguments: [AgentKind.antigravityCLI, .antigravityDesktop])
+    func antigravityOnlyPreviewsTheTopLevelMessage(_ agent: AgentKind) throws {
         let h = try Harness()
+        try h.store.recordIntegrationState(.init(agentID: agent.id, status: .installed, integrationID: agent.id))
+        let product = agent == .antigravityDesktop ? "antigravity" : "antigravity-cli"
         try h.enable(true)
         h.monitor.start()
         let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli")
@@ -138,7 +141,7 @@ struct TaskPreviewTests {
         for (id, number, message) in [(root, 0, "first prompt"), (UUID().uuidString.lowercased(), 0, "child"), (root, 1, "follow-up")] {
             let input = """
                 {"hookEventName":"PreInvocation","invocationNum":\(number),"conversationId":"\(id)",
-                "rootConversationId":"\(root)","transcriptPath":"/antigravity-cli/brain/\(id)/log","lastUserInput":"\(message)"}
+                "rootConversationId":"\(root)","transcriptPath":"/test/.gemini/\(product)/brain/\(id)/log","lastUserInput":"\(message)"}
                 """
             _ = h.runner.runAntigravityHook(stdin: Data(input.utf8), context: context)
             h.monitor.poll()

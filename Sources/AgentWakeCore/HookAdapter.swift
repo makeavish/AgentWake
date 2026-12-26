@@ -56,8 +56,8 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
     /// Distinguishes a completed model request from fresh model activity.
     /// Optional so both older and newer adapters can use the same spool.
     public var isModelResponse: Bool?
-    /// T3’s opaque profile identifier and first step of this turn. No transcript path.
-    var acpTurn: T3Antigravity?
+    /// First step for Desktop or T3, plus T3’s opaque profile ID when applicable.
+    var antigravityTurn: AntigravityTurn?
     /// Ancestors of the hook process, nearest first, with leading shells removed.
     public var ancestry: [ProcessRef]?
     /// Background agents still running when the turn ended.
@@ -80,7 +80,7 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         case subagentID = "subagentId"
         case toolID = "toolId"
         case isModelResponse
-        case acpTurn
+        case antigravityTurn = "acpTurn" // Preserve events queued by v0.6.1.
         case ancestry
         case backgroundAgentTasks
         case backgroundOtherTasks
@@ -517,6 +517,11 @@ public final class HookAdapterRunner {
 
     public init(spool: EventSpool = EventSpool()) {
         self.deliver = { event, input in
+            // One global Antigravity hook receives both products. Discard
+            // unconnected sessions before any metadata or preview is sent.
+            if event.agent.isAntigravity, let paths = spool.paths {
+                guard AgentWakeSettings.forHook(at: paths)?.monitorsHooks(for: event.agent) == true else { return }
+            }
             try spool.write(event) { name in
                 guard event.event == .turnStarted, event.integrationSessionId != nil,
                       event.subagentID == nil, let paths = spool.paths, let input else { return }

@@ -83,7 +83,9 @@ struct Preferences: View {
             Button("Cancel", role: .cancel) {}
             Button("Disconnect", role: .destructive) { model.disconnect(agent) }
         } message: { agent in
-            Text("Remove AgentWake’s hooks from \(agent.displayName) and release its requests. Other hooks and agents stay as they are. Reconnect at any time.")
+            Text(agent.isAntigravity
+                 ? "Release requests from \(agent.displayName). Shared hooks stay in place while another Antigravity connection uses them."
+                 : "Remove AgentWake’s hooks from \(agent.displayName) and release its requests. Other hooks and agents stay as they are. Reconnect at any time.")
         }
         .sheet(isPresented: Binding(get: { report != nil }, set: { if !$0 { report = nil } })) {
             VStack(alignment: .leading, spacing: 15) {
@@ -164,7 +166,7 @@ struct Preferences: View {
                     AgentPreference(model: model, agent: agent, remove: { removing = agent })
                 }
             }
-            Text("Turn off monitoring to pause one agent. Disconnect removes its AgentWake hooks.")
+            Text("Turn off monitoring to pause one agent. Disconnect removes hooks that no other connection uses.")
                 .font(.system(size: 12)).foregroundStyle(Color.subtext).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -305,6 +307,9 @@ private struct AgentPreference: View {
         }
         if agent == .antigravityCLI {
             return ("Needs verification", "Finish a short task in the CLI or T3 Code. Use Check Files after adding a T3 profile.", false)
+        }
+        if agent == .antigravityDesktop {
+            return ("Needs verification", "Finish a short task in a new local conversation in the Antigravity app.", false)
         }
         return ("Needs verification", "Check /hooks in \(agent.displayName) and run a short task.", false)
     }

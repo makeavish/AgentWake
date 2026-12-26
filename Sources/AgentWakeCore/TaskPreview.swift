@@ -85,18 +85,8 @@ final class TaskPreviewPipe {
     }
 
     private static func hasConsent(for agent: AgentKind, paths: AgentWakePaths) -> Bool {
-        // Check the saved opt-in independently of the pipe. A stale endpoint
-        // or a malformed preference must never enable previews on its own.
-        let fd = open(paths.settingsURL.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
-        guard fd >= 0 else { return false }
-        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
-              info.st_size > 0, info.st_size <= 1_048_576,
-              let data = try? file.read(upToCount: Int(info.st_size)), data.count == info.st_size,
-              let settings = try? JSONDecoder().decode(AgentWakeSettings.self, from: data) else { return false }
-        return settings.showTaskPreviews && settings.agents.contains { $0.id == agent.id && $0.isEnabled }
-            && settings.integrationSuppressions[agent.id]?.doNotAutoInstall != true
+        guard let settings = AgentWakeSettings.forHook(at: paths) else { return false }
+        return settings.showTaskPreviews && settings.monitorsHooks(for: agent)
     }
 
     /// Hook side. A missing, full or disconnected pipe just drops the preview.
@@ -111,7 +101,7 @@ final class TaskPreviewPipe {
         guard fstat(fd, &info) == 0, isPrivatePipe(info), fcntl(fd, F_SETNOSIGPIPE, 1) == 0,
               let payload = try? JSONSerialization.jsonObject(with: input) as? [String: Any] else { return }
         let prompt: String?
-        if agent == .antigravityCLI {
+        if agent.isAntigravity {
             guard payload["hookEventName"] as? String == "PreInvocation", payload["invocationNum"] as? Int == 0 else { return }
             prompt = payload["lastUserInput"] as? String
         } else {

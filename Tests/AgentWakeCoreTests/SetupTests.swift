@@ -46,7 +46,7 @@ struct SetupTests {
             let review = try s.manager.review(agent)
             #expect(review.needsChanges)
             #expect(review.files.allSatisfy { !$0.exists && !$0.backup && $0.changes })
-            #expect(review.definitions.contains(agent == .antigravityCLI ? "PreInvocation" : "UserPromptSubmit"))
+            #expect(review.definitions.contains(agent.isAntigravity ? "PreInvocation" : "UserPromptSubmit"))
             #expect(review.definitions.contains("Stop"))
             #expect(review.command.contains("--mode"))
             #expect(!FileManager.default.fileExists(atPath: review.files[0].url.deletingLastPathComponent().path))
@@ -207,13 +207,28 @@ struct SetupTests {
         raw.removeValue(forKey: "notifyWhenWaiting")
         raw.removeValue(forKey: "setup")
         raw["agents"] = try #require(raw["agents"] as? [[String: Any]]).filter {
-            $0["id"] as? String != AgentKind.antigravityCLI.id
+            !($0["id"] as? String ?? "").hasPrefix("antigravity-")
         }
         let legacy = try JSONSerialization.data(withJSONObject: raw)
         try s.write(String(decoding: legacy, as: UTF8.self), at: s.paths.settingsURL)
         s.store.start()
         #expect(s.store.settings == existing)
         #expect(try Data(contentsOf: s.paths.settingsURL) == legacy)
+    }
+
+    @Test func existingCLIUsersMustConnectDesktopSeparately() throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        try s.manager.connect([s.manager.review(.antigravityCLI)])
+        var oldSettings = s.store.settings
+        oldSettings.agents.removeAll { $0.id == AgentKind.antigravityDesktop.id }
+        let data = try JSONEncoder().encode(oldSettings)
+        try data.write(to: s.paths.settingsURL)
+        let upgraded = try #require(AgentWakeSettings.forHook(at: s.paths))
+        #expect(upgraded.monitorsHooks(for: .antigravityCLI))
+        #expect(!upgraded.monitorsHooks(for: .antigravityDesktop))
+        #expect(upgraded.agents.contains { $0.id == AgentKind.antigravityDesktop.id })
+        #expect(try Data(contentsOf: s.paths.settingsURL) == data)
     }
 
     @Test func antigravityReviewsAndRemovesOnlyItsOwnCommands() throws {
@@ -239,6 +254,61 @@ struct SetupTests {
         try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
         #expect(try OrderedJSON.parse(Data(contentsOf: hooks)) == OrderedJSON.parse(Data(original.utf8)))
         #expect(try OrderedJSON.parse(Data(contentsOf: settings)) == OrderedJSON.parse(Data(preferences.utf8)))
+    }
+
+    @Test(arguments: [AgentKind.antigravityDesktop, .antigravityCLI])
+    func disconnectingOneAntigravityProductPreservesTheOther(_ first: AgentKind) throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        let hooks = s.locations.antigravityHooksURL
+        let other: AgentKind = first == .antigravityCLI ? .antigravityDesktop : .antigravityCLI
+        let original = #"{"linter":{"Stop":[{"command":"keep"}]}}"#
+        try s.write(original, at: hooks)
+        let reviews = try [first, other].map(s.manager.review)
+        try s.manager.connect(reviews)
+        let shared = try Data(contentsOf: hooks)
+        #expect(String(decoding: shared, as: UTF8.self).components(separatedBy: "--mode antigravity-hook").count == 5)
+        let backups = try FileManager.default.contentsOfDirectory(atPath: hooks.deletingLastPathComponent().path)
+        #expect(backups.filter { $0.contains("agentwake-backup") }.count == 1)
+        try s.manager.removeIntegration(agentID: first.id)
+        #expect(try Data(contentsOf: hooks) == shared)
+        #expect(try !s.manager.review(other).needsChanges)
+        #expect(s.store.settings.monitorsHooks(for: other))
+        #expect(!s.store.settings.monitorsHooks(for: first))
+        let preferences = try OrderedJSON.parse(Data(contentsOf: s.locations.antigravitySettingsURL))
+        #expect((preferences["statusLine"] != nil) == (other == .antigravityCLI))
+        try s.manager.removeIntegration(agentID: other.id)
+        #expect(try OrderedJSON.parse(Data(contentsOf: hooks)) == OrderedJSON.parse(Data(original.utf8)))
+    }
+
+    @Test func sharedHookOnlyPublishesWorkForTheConnectedProduct() throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        let desktop = try s.manager.review(.antigravityDesktop)
+        #expect(desktop.files.map(\.url) == [s.locations.antigravityHooksURL])
+        #expect(!desktop.definitions.contains("statusLine"))
+        try s.manager.connect([desktop])
+        #expect(!FileManager.default.fileExists(atPath: s.locations.antigravitySettingsURL.path))
+        let spool = EventSpool(paths: s.paths)
+        let runner = HookAdapterRunner(spool: spool)
+        let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli")
+        let id = UUID().uuidString.lowercased()
+        func publish() -> [AgentKind] {
+            for product in ["antigravity", "antigravity-cli", "antigravity-ide"] {
+                let payload = #"{"hookEventName":"PreInvocation","conversationId":"\#(id)","transcriptPath":"/test/.gemini/\#(product)/brain/\#(id)/logs/t","invocationNum":0}"#
+                _ = runner.runAntigravityHook(stdin: Data(payload.utf8), context: context)
+            }
+            return spool.drain().map(\.agent)
+        }
+        #expect(publish() == [.antigravityDesktop])
+        try s.manager.connect([s.manager.review(.antigravityCLI)])
+        #expect(Set(publish()) == [.antigravityCLI, .antigravityDesktop])
+        try s.store.setAgentEnabled(agentID: AgentKind.antigravityDesktop.id, isEnabled: false)
+        #expect(publish() == [.antigravityCLI])
+        try s.manager.removeIntegration(agentID: AgentKind.antigravityDesktop.id)
+        #expect(publish() == [.antigravityCLI])
+        try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
+        #expect(publish().isEmpty)
     }
 
     @Test func existingAntigravityConnectionCanAddAndRemoveT3Profiles() throws {
@@ -270,6 +340,52 @@ struct SetupTests {
         try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
         #expect(try OrderedJSON.parse(Data(contentsOf: hooks)) == OrderedJSON.parse(Data(other.utf8)))
         #expect(!FileManager.default.fileExists(atPath: second.appendingPathComponent("config/hooks.json").path))
+    }
+
+    @Test func desktopCancellationNeedsAFullyIdleRowForThisPrompt() throws {
+        let s = try Sandbox()
+        defer { s.cleanup() }
+        try s.manager.connect([s.manager.review(.antigravityDesktop)])
+        let installed = try #require(s.store.settings.integrationStates[AgentKind.antigravityDesktop.id]?.updatedAt)
+        let dir = s.locations.geminiHome.appendingPathComponent("antigravity")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let id = UUID().uuidString.lowercased()
+        let spool = EventSpool(paths: s.paths)
+        let monitor = AgentMonitor(spool: spool, settingsProvider: { s.store.settings })
+        let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli", processID: getpid())
+        func start(_ steps: Int) throws {
+            let input = #"{"hookEventName":"PreInvocation","conversationId":"\#(id)","transcriptPath":"\#(dir.path)/brain/\#(id)/logs/t","invocationNum":0,"initialNumSteps":\#(steps)}"#
+            try spool.write(#require(try HookAdapterMapper.antigravityEvent(from: Data(input.utf8), context: context)))
+            monitor.poll()
+        }
+        try start(5)
+        #expect(monitor.aggregateHoldState.shouldHold)
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_open(dir.appendingPathComponent("conversation_summaries.db").path, &db) == SQLITE_OK)
+        func execute(_ sql: String) throws {
+            try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+            monitor.poll()
+        }
+        // Desktop 2.43.1 doesn't have ACP's has_waiting_steps column.
+        try execute("""
+            CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, app_data_dir TEXT,
+                step_count INTEGER, status TEXT, not_fully_idle NUMERIC);
+            INSERT INTO conversation_summaries VALUES('\(id)', 'antigravity', 4, 'CASCADE_RUN_STATUS_IDLE', 0);
+            """)
+        #expect(monitor.aggregateHoldState.shouldHold)
+        try execute("UPDATE conversation_summaries SET step_count=7, app_data_dir='antigravity-ide'")
+        #expect(monitor.aggregateHoldState.shouldHold)
+        try execute("UPDATE conversation_summaries SET app_data_dir='antigravity', status='CASCADE_RUN_STATUS_CANCELING', not_fully_idle=1")
+        #expect(monitor.aggregateHoldState.shouldHold)
+        try execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE'")
+        #expect(monitor.aggregateHoldState.shouldHold)
+        try execute("UPDATE conversation_summaries SET not_fully_idle=0")
+        #expect(!monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.connectionCheck(.antigravityDesktop, installedAt: installed) == .waiting)
+        try start(8)
+        #expect(monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.connectionCheck(.antigravityDesktop, installedAt: installed) == .started(otherStop: false))
     }
 
     @Test func t3CancellationAndPermissionWaitsFollowOnlyTheCurrentTurn() throws {
@@ -318,12 +434,12 @@ struct SetupTests {
         monitor.poll()
         #expect(!monitor.aggregateHoldState.shouldHold)
         #expect(monitor.sessions.first?.lastCloseReason == .idle)
-        #expect(monitor.sessions.first?.acpTurn == nil)
+        #expect(monitor.sessions.first?.antigravityTurn == nil)
         #expect(monitor.connectionCheck(.antigravityCLI, installedAt: installation) == .waiting)
         try spool.write(followUp)
         monitor.poll()
         #expect(monitor.aggregateHoldState.shouldHold)
-        #expect(monitor.sessions.first?.acpTurn?.minimumSteps == 6)
+        #expect(monitor.sessions.first?.antigravityTurn?.minimumSteps == 6)
         // A final Stop being published when the row goes idle must still verify.
         try execute("UPDATE conversation_summaries SET step_count=7")
         let finish = Date()
@@ -362,7 +478,8 @@ struct SetupTests {
         try s.manager.connect(AgentKind.allCases.map(s.manager.review))
         try s.store.recordSetupProgress(.init(.verify, selected: AgentKind.allCases))
         try s.manager.removeIntegration(agentID: AgentKind.claudeCode.id)
-        #expect(s.store.settings.setup == .init(.verify, selected: [.codexCLI, .antigravityCLI]))
+        #expect(s.store.settings.setup == .init(.verify, selected: [.codexCLI, .antigravityCLI, .antigravityDesktop]))
+        try s.manager.removeIntegration(agentID: AgentKind.antigravityDesktop.id)
         try s.manager.removeIntegration(agentID: AgentKind.antigravityCLI.id)
         #expect(s.store.settings.setup == .init(.verify, selected: [.codexCLI]))
         try s.manager.removeIntegration(agentID: AgentKind.codexCLI.id)
@@ -409,7 +526,8 @@ struct SetupTests {
             let expected = switch agent {
             case .claudeCode: defaults.claudeSettingsURL
             case .codexCLI: defaults.codexHooksURL
-            case .antigravityCLI: defaults.antigravityHooksURL
+            case .antigravityCLI: s.locations.antigravityHooksURL // Desktop still uses the shared file.
+            case .antigravityDesktop: defaults.antigravityHooksURL
             }
             #expect(try finder.review(agent).files.first?.url == expected)
             #expect(try s.manager.review(agent).needsChanges)

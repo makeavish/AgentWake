@@ -31,7 +31,7 @@ CI runs `swift build`, `scripts/test.sh` and a syntax check of the shell scripts
 `Tests/AgentWakeContractTests/IntegrationContractTests` covers what AgentWake
 promises to the agents and to the user's files:
 
-- The adapter reduces Claude Code, Codex and Antigravity CLI payloads to activity metadata.
+- The adapter reduces Claude Code, Codex, Antigravity Desktop and Antigravity CLI payloads to activity metadata.
 - The built adapter binary, run as an agent would run it, carries a turn from
   hook to hold and back, prints nothing and always exits 0.
 - A forwarded Codex `notify` program survives the adapter exiting.
@@ -51,16 +51,27 @@ promises to the agents and to the user's files:
 
 The setup tests use temporary agent directories. They cover unchanged
 upgrades, selection, preview invalidation, symlink changes and backups.
-The adapter contract runs all three agents’ reviewed commands against temporary files and
+The adapter contract runs each agent’s reviewed commands against temporary files and
 checks that verification survives a settings reload. A start alone, a stop
 from another turn and a legacy completion are insufficient.
 
-For a live Antigravity CLI check, use an isolated copy of the app, copy the
-reviewed hook definitions into a disposable workspace’s `.agents/hooks.json`
+For Antigravity Desktop, connect Desktop alone and start a local task on
+**This Computer**. Check the test app's PID in `pmset -g assertions` while
+the task runs. Cancel a running tool and keep Desktop open. Check that
+AgentWake releases the hold, then sees a new prompt in the same conversation.
+Leave a question waiting in one conversation while a second finishes.
+Answer the question and confirm the last hold releases. With both connections
+enabled, disconnect one and verify the other still works.
+
+For a live Antigravity CLI check, use the same isolated
+`AGENTWAKE_APP_SUPPORT_DIR` for the app and CLI. Follow
+`realAdapterVerifiesOnlyTheConnectedAgent` in the contract tests to connect
+`.antigravityCLI` with temporary install locations. The adapter ignores
+events until the isolated settings record `antigravity-cli` as installed.
+Copy the reviewed hooks into a disposable workspace’s `.agents/hooks.json`
 and pass the reviewed CLI settings to `agy --no-server --sandbox --settings <file>`.
-Use the same `AGENTWAKE_APP_SUPPORT_DIR` for the app and CLI. Check the test
-app’s PID in `pmset -g assertions` during generation, after Esc, on an immediate
-follow-up and during a background command. A terminal at its prompt should
+Check the test app’s PID in `pmset -g assertions` during generation, after Esc,
+on an immediate follow-up and during a background command. A terminal at its prompt should
 release the assertion once the last task ends. Repeat with `agy -p` and with
 two overlapping conversations.
 

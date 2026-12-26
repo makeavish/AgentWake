@@ -113,7 +113,7 @@ struct AntigravityTests {
         #expect(check.progress(for: at(0)) == .started(otherStop: false))
     }
 
-    @Test func sharedHooksIgnoreDesktopEventsAndReduceTerminalUpdates() throws {
+    @Test func sharedHooksIgnoreOtherProductsAndReduceTerminalUpdates() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let spool = EventSpool(directory: dir)
@@ -122,7 +122,7 @@ struct AntigravityTests {
             let input = #"{"conversation_id":"\#(id)","agent_state":"idle",\#(fields)}"#
             #expect(try HookAdapterMapper.antigravityEvent(from: Data(input.utf8), context: context) == nil)
         }
-        for host in ["antigravity", "antigravity-ide"] {
+        for host in ["antigravity-ide", "antigravity-acp", "antigravity-beta", "not-antigravity"] {
             let input = #"{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"\#(id)","transcriptPath":"/test/\#(host)/brain/\#(id)/logs/t"}"#
             #expect(try HookAdapterMapper.antigravityEvent(from: Data(input.utf8), context: context) == nil)
         }
@@ -133,5 +133,53 @@ struct AntigravityTests {
         #expect(events.map(\.event) == [.turnStarted, .sessionIdle])
         let data = try JSONEncoder().encode(events)
         #expect(!String(decoding: data, as: UTF8.self).contains("private"))
+    }
+
+    @Test func desktopAndTerminalCanWorkOnTheSameConversationIndependently() throws {
+        let engine = LeaseEngine()
+        let path = "/Users/private/.gemini/antigravity/brain/\(id)/.system_generated/logs/transcript.jsonl"
+        let start = try event("PreInvocation", 1, ["transcriptPath": path, "initialNumSteps": 5])
+        #expect(start.agent == .antigravityDesktop && start.host == "antigravity-desktop")
+        #expect(start.antigravityTurn == AntigravityTurn(profileID: nil, minimumSteps: 5))
+        let data = try JSONEncoder().encode(start)
+        #expect(!String(decoding: data, as: UTF8.self).contains("private"))
+        engine.apply(try JSONDecoder().decode(HookAdapterEvent.self, from: data), at: at(1))
+        engine.apply(try event("PreInvocation", 2), at: at(2))
+        #expect(engine.aggregateHoldState(at: at(2)).deskSessionIDs.count == 2)
+        engine.apply(try event("status", 3, ["agent_state": "idle"]), at: at(3))
+        #expect(engine.sessions.filter(\.hasOpenWork).map(\.agent) == [.antigravityDesktop])
+        engine.apply(try event("Stop", 4, ["transcriptPath": path, "terminationReason": "USER_CANCELED"]), at: at(4))
+        #expect(!engine.aggregateHoldState(at: at(4)).shouldHold)
+    }
+
+    @Test func desktopHoldEndsWhenTheWorkerExitsBeforeItsSecondHook() throws {
+        let engine = LeaseEngine()
+        let worker = ProcessRef(pid: 42)
+        let window = ProcessRef(pid: 41)
+        let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli",
+                                         processID: worker.pid, ancestry: [worker, window])
+        let input = #"{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"\#(id)","transcriptPath":"/test/antigravity/brain/\#(id)/logs/t"}"#
+        let start = try #require(try HookAdapterMapper.antigravityEvent(from: Data(input.utf8), context: context))
+        let now = Date()
+        engine.apply(start, at: now)
+        #expect(engine.aggregateHoldState(at: now).shouldHold)
+        engine.processExited(worker, at: now, isAlive: { $0 == window })
+        #expect(!engine.aggregateHoldState(at: now).shouldHold)
+    }
+
+    @Test func desktopListsOnlyItsOwnWorkerOnce() {
+        let app = "/Applications/Antigravity.app/Contents"
+        let server = "/Resources/bin/language_server"
+        let snapshots: [ProcessSnapshot] = [
+            .init(pid: 10, processName: "Antigravity", executablePath: app + "/MacOS/Antigravity"),
+            .init(pid: 11, parentPID: 10, processName: "language_server", executablePath: app + server),
+            .init(pid: 12, parentPID: 10, processName: "language_server", executablePath: "/other" + server),
+            .init(pid: 13, processName: "Antigravity IDE", executablePath: "/IDE.app/Contents/MacOS/Antigravity IDE"),
+            .init(pid: 14, parentPID: 13, processName: "language_server", executablePath: "/IDE.app/Contents" + server),
+            .init(pid: 15, processName: "language_server")
+        ]
+        let found = AgentProcessDetector().observations(in: snapshots)
+        #expect(found.map(\.agent) == [.antigravityDesktop])
+        #expect(found.map(\.snapshot.pid) == [11])
     }
 }

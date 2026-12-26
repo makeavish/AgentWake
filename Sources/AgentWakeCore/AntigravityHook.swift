@@ -1,20 +1,31 @@
 import Foundation
 
 extension HookAdapterEvent {
-    var isAntigravityStatus: Bool { agent == .antigravityCLI && host == "antigravity-status" }
+    var isAntigravityStatus: Bool { agent.isAntigravity && host == "antigravity-status" }
 }
 
 extension HookAdapterMapper {
     /// The native hooks are shared by the App, IDE and CLI. Check the product
     /// directory in the supplied metadata without opening a transcript.
     static func antigravityEvent(from data: Data, context: HookAdapterContext) throws -> HookAdapterEvent? {
-        guard context.agent == .antigravityCLI else { throw HookAdapterError.unsupportedAgent(context.agent.id) }
+        guard context.agent.isAntigravity else { throw HookAdapterError.unsupportedAgent(context.agent.id) }
         let input = try JSONDecoder().decode(AntigravityInput.self, from: data)
-        guard let name = input.hookEventName else { return input.statusEvent(context) }
+        guard let name = input.hookEventName else {
+            return context.agent == .antigravityCLI ? input.statusEvent(context) : nil
+        }
         guard let id = input.conversationId, let path = input.transcriptPath else { return nil }
         let suffix = "/brain/\(id.uuidString.lowercased())/"
-        let profile = T3Antigravity.profile(in: path, suffix: suffix)
-        guard profile != nil || path.contains("/antigravity-cli" + suffix) else { return nil }
+        let profile = AntigravityTurn.t3Profile(in: path, suffix: suffix)
+        // Keep the existing installed command. The payload, not the command's
+        // legacy --agent value, identifies the product that ran the hook.
+        let agent: AgentKind
+        if profile != nil || path.contains("/antigravity-cli" + suffix) {
+            agent = .antigravityCLI
+        } else if path.contains("/antigravity" + suffix) {
+            agent = .antigravityDesktop
+        } else {
+            return nil
+        }
 
         let root = input.rootConversationId ?? id
         let child = root != id
@@ -54,17 +65,20 @@ extension HookAdapterMapper {
         default: return nil
         }
         var event = HookAdapterEvent(
-            agent: .antigravityCLI, host: context.host, event: kind,
+            agent: agent, host: agent.id, event: kind,
             pid: context.processID, processStartTime: context.processStartTime,
             integrationSessionId: root.uuidString.lowercased(),
             subagentID: child ? id.uuidString.lowercased() : nil,
-            toolID: input.toolCall?.id, ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
+            toolID: input.toolCall?.id,
+            // Desktop runs hooks from its worker. The window can outlive it
+            // and must never inherit the hold if the worker exits early.
+            ancestry: agent == .antigravityDesktop || context.ancestry.isEmpty ? nil : context.ancestry,
             backgroundAgentTasks: background == 0 ? 0 : nil, backgroundOtherTasks: background,
             cwdHash: context.cwdHashSalt.flatMap { salt in input.cwd.map { CWDHash.hmacSHA256($0, salt: salt) } },
             occurredAt: context.now(), eventID: context.eventIDProvider()
         )
-        if let profile, !child, let steps = input.initialNumSteps, steps > 0 {
-            event.acpTurn = T3Antigravity(profileID: profile, minimumSteps: steps)
+        if !child, agent == .antigravityDesktop || profile != nil, let steps = input.initialNumSteps, steps > 0 {
+            event.antigravityTurn = AntigravityTurn(profileID: profile, minimumSteps: steps)
         }
         return event
     }

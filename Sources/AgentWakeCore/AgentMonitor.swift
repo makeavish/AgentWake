@@ -309,15 +309,13 @@ public final class AgentMonitor: AppLifecycleComponent {
         if engine.aggregateHoldState(at: timestamp).isPaused {
             engine.releaseProcessHolds(at: timestamp)
         }
-        for agent in AgentKind.allCases {
+        for agent in AgentKind.allCases where !settings.monitorsHooks(for: agent) {
             let enabled = settings.agents.contains { $0.id == agent.id && $0.isEnabled }
-            if !enabled || settings.integrationSuppressions[agent.id]?.doNotAutoInstall == true {
-                engine.stopMonitoring(agent, includingManualHolds: !enabled)
-                checks[agent] = nil
-            }
+            engine.stopMonitoring(agent, includingManualHolds: !enabled)
+            checks[agent] = nil
         }
         drainSpoolOnQueue()
-        checkACPStatus(settings)
+        checkAntigravityStatus(settings)
 
         if let snapshots = try? snapshotProvider.snapshots() {
             detected = AgentProcessDetector(settings: settings)
@@ -342,18 +340,18 @@ public final class AgentMonitor: AppLifecycleComponent {
         reportChangeIfNeededOnQueue()
     }
 
-    private func checkACPStatus(_ settings: AgentWakeSettings) {
-        guard let state = settings.integrationStates[AgentKind.antigravityCLI.id],
-              state.status == .installed, let file = state.settingsFile, file.hasSuffix("/config/hooks.json") else { return }
-        for session in engine.sessions where session.agent == .antigravityCLI && session.hasOpenWork {
-            guard let turn = session.acpTurn else { continue }
+    private func checkAntigravityStatus(_ settings: AgentWakeSettings) {
+        for session in engine.sessions where session.agent.isAntigravity && session.hasOpenWork {
+            guard let turn = session.antigravityTurn, settings.monitorsHooks(for: session.agent),
+                  let file = settings.integrationStates[session.agent.id]?.settingsFile,
+                  file.hasPrefix("/"), file.hasSuffix("/config/hooks.json") else { continue }
             let home = URL(fileURLWithPath: file).deletingLastPathComponent().deletingLastPathComponent()
-            guard let kind = turn.status(beside: home, conversation: session.sessionID) else { continue }
+            guard let kind = turn.status(for: session.agent, in: home, conversation: session.sessionID) else { continue }
             // Let a Stop or a new prompt arriving during this poll go first.
             // Only a native Stop can verify the connection.
             if kind == .sessionIdle, spool?.hasPendingDelivery == true { continue }
             let timestamp = now()
-            let event = HookAdapterEvent(agent: .antigravityCLI, host: "antigravity-status", event: kind,
+            let event = HookAdapterEvent(agent: session.agent, host: "antigravity-status", event: kind,
                                          integrationSessionId: session.sessionID, occurredAt: timestamp)
             applyOnQueue(event, at: timestamp, fromHook: true)
         }
@@ -381,10 +379,7 @@ public final class AgentMonitor: AppLifecycleComponent {
     private func applyOnQueue(_ event: HookAdapterEvent, at timestamp: Date, fromHook: Bool = false,
                               preview: TaskPreview? = nil) {
         let settings = settingsProvider()
-        guard settings.agents.contains(where: { $0.id == event.agent.rawValue && $0.isEnabled }),
-              settings.integrationSuppressions[event.agent.id]?.doNotAutoInstall != true else {
-            return
-        }
+        guard settings.monitorsHooks(for: event.agent) else { return }
         let agent = event.agent
         if fromHook, let state = settings.integrationStates[agent.id], state.status == .installed,
            checks[agent, default: TurnCheck()].accept(event, installedAt: state.updatedAt, now: timestamp),

@@ -38,7 +38,7 @@ agent ──hook──▶ adapter ──file──▶ spool ──▶ monitor �
 
 A turn is a lease, keyed by agent, session and turn. Claude Code supplies
 `session_id` and `prompt_id`. Codex supplies `session_id` and `turn_id`.
-Antigravity CLI supplies a conversation ID but no turn ID. Its synchronous
+Antigravity Desktop and CLI supply a conversation ID but no turn ID. Their synchronous
 `PreInvocation` hook resets `invocationNum` to zero for each turn. AgentWake
 uses that delivery’s ID for the new turn and ignores events stamped before
 the latest start or end. Child conversations share their root’s lease.
@@ -90,6 +90,14 @@ latest status per conversation. It can update existing work, never open a
 lease or change its process. Idle with active tasks or subagents leaves the
 hold intact. The adapter checks the product directory in `transcriptPath`
 without opening the transcript or saving its path.
+
+Antigravity Desktop 2.43.1 can cancel a tool without sending `Stop`.
+For an open Desktop turn, AgentWake reads the run status and idle flag in
+`~/.gemini/antigravity/conversation_summaries.db`. Only a fully idle row
+for the same conversation, product and at least the hook’s initial step
+count can release the hold. This ignores the previous turn’s idle state
+while a follow-up starts. A question from `ask_question` waits for a
+reply. This Desktop version has no separate flag for tool approval waits.
 
 T3 Code runs `agy acp` in a separate profile without a terminal status line.
 The hook keeps T3’s opaque profile ID and the turn’s first step count.
@@ -164,7 +172,7 @@ writing after 2,000 pending files.
 
 ### Optional task previews
 
-The saved event schema contains no message text. With **Show task previews** enabled, the running app opens a private FIFO in its runtime directory. The adapter checks the saved opt-in and agent permissions independently. Only the start of a top-level turn with a conversation ID can supply a preview. Claude Code and Codex send `UserPromptSubmit`. Antigravity CLI sends `PreInvocation` with `invocationNum` set to zero. The adapter takes up to 60 characters of the first nonempty line and sends one nonblocking, atomic write before publishing the event file. A missing reader or a full pipe drops the excerpt without dropping the event.
+The saved event schema contains no message text. With **Show task previews** enabled, the running app opens a private FIFO in its runtime directory. The adapter checks the saved opt-in and agent permissions independently. Only the start of a top-level turn with a conversation ID can supply a preview. Claude Code and Codex send `UserPromptSubmit`. Antigravity Desktop and CLI send `PreInvocation` with `invocationNum` set to zero. The adapter takes up to 60 characters of the first nonempty line and sends one nonblocking, atomic write before publishing the event file. A missing reader or a full pipe drops the excerpt without dropping the event.
 
 The filename ties each excerpt to one delivery, even for conversations on the same process. The monitor briefly buffers unmatched frames to allow concurrent file renames. The lease engine keeps a matched preview only on its open turn. Only the live UI asks for previews. Ending the turn, disabling previews or stopping the monitor clears them. Previews play no role in wake decisions or verification.
 
@@ -274,11 +282,17 @@ called for.
 
 ## Integrations
 
+The Antigravity app and CLI share a command. The hook adapter uses the
+product directory in the supplied path to distinguish them, then checks
+the saved connection before publishing an event or preview. Connecting
+both writes the shared file once. Disconnecting one preserves the other's
+hooks. Desktop alone never changes the CLI status line or T3 profiles.
+
 | Agent | File | How |
 |---|---|---|
 | Claude Code | `~/.claude/settings.json` | Edited with `OrderedJSON`, which keeps key order and number text |
 | Codex | `~/.codex/hooks.json` | Same editor. Deleted on removal if nothing else is in it |
-| Antigravity CLI | `~/.gemini/config/hooks.json` | Named `AgentWake` group of [native hooks](https://antigravity.google/docs/hooks/). Only marked commands are removed |
+| Antigravity Desktop and CLI | `~/.gemini/config/hooks.json` | Named `AgentWake` group of [native hooks](https://antigravity.google/docs/hooks/). Only marked commands are removed |
 | Antigravity CLI | `~/.gemini/antigravity-cli/settings.json` | Adds a silent `statusLine` command if the user has none |
 | Antigravity in T3 Code | `~/.t3/userdata/providers/antigravity/<profile>/config/hooks.json` | Same named hooks for existing local ACP profiles |
 | Codex, pre-0.4 | `~/.codex/config.toml` | Removal only: the marked block is cut out and the previous `notify` restored |

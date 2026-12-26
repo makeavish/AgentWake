@@ -234,7 +234,7 @@ struct IntegrationContractTests {
                                          paths: paths, integrationLocations: locations)
         let review = try services.integrationManager.review(agent)
         try services.integrationManager.connect([review])
-        let start = agent == .antigravityCLI ? "PreInvocation" : "UserPromptSubmit"
+        let start = agent.isAntigravity ? "PreInvocation" : "UserPromptSubmit"
         for event in [start, "Stop"] {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -246,9 +246,10 @@ struct IntegrationContractTests {
             process.standardError = output
             try process.run()
             let payload: String
-            if agent == .antigravityCLI {
+            if agent.isAntigravity {
+                let product = agent == .antigravityDesktop ? "antigravity" : "antigravity-cli"
                 let id = "28ac2011-ebff-4c50-9f84-f068385ef9dc"
-                payload = #"{"hookEventName":"\#(event)","conversationId":"\#(id)","transcriptPath":"/test/antigravity-cli/brain/\#(id)/logs/t","invocationNum":0,"fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}"#
+                payload = #"{"hookEventName":"\#(event)","conversationId":"\#(id)","transcriptPath":"/test/.gemini/\#(product)/brain/\#(id)/.system_generated/logs/transcript.jsonl","invocationNum":0,"fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}"#
             } else {
                 payload = #"{"hook_event_name":"\#(event)","session_id":"first-run","prompt_id":"1","turn_id":"1"}"#
             }
