@@ -69,7 +69,10 @@ extension HookAdapterMapper {
             pid: context.processID, processStartTime: context.processStartTime,
             integrationSessionId: root.uuidString.lowercased(),
             subagentID: child ? id.uuidString.lowercased() : nil,
-            toolID: input.toolCall?.id, ancestry: context.ancestry.isEmpty ? nil : context.ancestry,
+            toolID: input.toolCall?.id,
+            // Desktop runs hooks from its worker. The window can outlive it
+            // and must never inherit the hold if the worker exits early.
+            ancestry: agent == .antigravityDesktop || context.ancestry.isEmpty ? nil : context.ancestry,
             backgroundAgentTasks: background == 0 ? 0 : nil, backgroundOtherTasks: background,
             cwdHash: context.cwdHashSalt.flatMap { salt in input.cwd.map { CWDHash.hmacSHA256($0, salt: salt) } },
             occurredAt: context.now(), eventID: context.eventIDProvider()

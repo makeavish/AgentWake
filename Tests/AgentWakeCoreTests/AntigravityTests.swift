@@ -152,6 +152,21 @@ struct AntigravityTests {
         #expect(!engine.aggregateHoldState(at: at(4)).shouldHold)
     }
 
+    @Test func desktopHoldEndsWhenTheWorkerExitsBeforeItsSecondHook() throws {
+        let engine = LeaseEngine()
+        let worker = ProcessRef(pid: 42)
+        let window = ProcessRef(pid: 41)
+        let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli",
+                                         processID: worker.pid, ancestry: [worker, window])
+        let input = #"{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"\#(id)","transcriptPath":"/test/antigravity/brain/\#(id)/logs/t"}"#
+        let start = try #require(try HookAdapterMapper.antigravityEvent(from: Data(input.utf8), context: context))
+        let now = Date()
+        engine.apply(start, at: now)
+        #expect(engine.aggregateHoldState(at: now).shouldHold)
+        engine.processExited(worker, at: now, isAlive: { $0 == window })
+        #expect(!engine.aggregateHoldState(at: now).shouldHold)
+    }
+
     @Test func desktopListsOnlyItsOwnWorkerOnce() {
         let app = "/Applications/Antigravity.app/Contents"
         let server = "/Resources/bin/language_server"
