@@ -351,15 +351,18 @@ struct SetupTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let id = UUID().uuidString.lowercased()
         let spool = EventSpool(paths: s.paths)
-        let monitor = AgentMonitor(spool: spool, settingsProvider: { s.store.settings })
-        let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli", processID: getpid())
+        var clock = installed.addingTimeInterval(1)
+        let monitor = AgentMonitor(spool: spool, settingsProvider: { s.store.settings }, now: { clock })
         func start(_ steps: Int) throws {
+            let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli", processID: getpid(),
+                                             now: { [clock] in clock })
             let input = #"{"hookEventName":"PreInvocation","conversationId":"\#(id)","transcriptPath":"\#(dir.path)/brain/\#(id)/logs/t","invocationNum":0,"initialNumSteps":\#(steps)}"#
             try spool.write(#require(try HookAdapterMapper.antigravityEvent(from: Data(input.utf8), context: context)))
             monitor.poll()
         }
         try start(5)
         #expect(monitor.aggregateHoldState.shouldHold)
+        clock.addTimeInterval(monitor.pollInterval)
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         try #require(sqlite3_open(dir.appendingPathComponent("conversation_summaries.db").path, &db) == SQLITE_OK)
@@ -383,9 +386,21 @@ struct SetupTests {
         try execute("UPDATE conversation_summaries SET not_fully_idle=0")
         #expect(!monitor.aggregateHoldState.shouldHold)
         #expect(monitor.connectionCheck(.antigravityDesktop, installedAt: installed) == .waiting)
-        try start(8)
+        // A restart can reuse the exact step count of the previous idle row.
+        clock.addTimeInterval(1)
+        try start(7)
+        #expect(monitor.aggregateHoldState.shouldHold)
+        clock.addTimeInterval(monitor.pollInterval / 2)
+        monitor.poll()
         #expect(monitor.aggregateHoldState.shouldHold)
         #expect(monitor.connectionCheck(.antigravityDesktop, installedAt: installed) == .started(otherStop: false))
+        clock.addTimeInterval(monitor.pollInterval)
+        try execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1")
+        #expect(monitor.aggregateHoldState.shouldHold)
+        // Cancelling before the first response can also leave the count unchanged.
+        try execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE', not_fully_idle=0")
+        #expect(!monitor.aggregateHoldState.shouldHold)
+        #expect(monitor.connectionCheck(.antigravityDesktop, installedAt: installed) == .waiting)
     }
 
     @Test func t3CancellationAndPermissionWaitsFollowOnlyTheCurrentTurn() throws {

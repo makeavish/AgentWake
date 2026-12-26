@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.1 - 2026-12-26
+
+- Keep the Mac awake when Antigravity Desktop resumes an interrupted task before its local status catches up. Cancelling a prompt before the first response still releases the request.
+
 ## v0.7.0 - 2026-12-26
 
 - Connect **Antigravity Desktop** in **Settings → Agents**. AgentWake follows local work, questions and cancellations while the app stays open. Desktop and the CLI share one set of hooks. Connect, pause or disconnect each independently.

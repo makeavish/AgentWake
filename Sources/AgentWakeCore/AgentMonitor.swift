@@ -345,6 +345,11 @@ public final class AgentMonitor: AppLifecycleComponent {
             guard let turn = session.antigravityTurn, settings.monitorsHooks(for: session.agent),
                   let file = settings.integrationStates[session.agent.id]?.settingsFile,
                   file.hasPrefix("/"), file.hasSuffix("/config/hooks.json") else { continue }
+            // Desktop can resume at the previous idle row's exact step count.
+            // Let the database catch up before trusting it. A quick cancel
+            // can also end at that same count, so we can't require a new step.
+            if session.agent == .antigravityDesktop,
+               now().timeIntervalSince(session.lastEventAt) < pollInterval { continue }
             let home = URL(fileURLWithPath: file).deletingLastPathComponent().deletingLastPathComponent()
             guard let kind = turn.status(for: session.agent, in: home, conversation: session.sessionID) else { continue }
             // Let a Stop or a new prompt arriving during this poll go first.
