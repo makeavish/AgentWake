@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.1 - 2026-12-26
+
+- Detect Antigravity tasks in local T3 Code profiles. AgentWake follows approval prompts and cancellations even when the agent process stays open. If you already connected Antigravity CLI, use **Settings → Agents → Check Files → Review Repair…** to add T3’s hooks.
+
 ## v0.6.0 - 2026-12-26
 
 - Connect Antigravity CLI (`agy`) from setup or **Settings → Agents**. Track local turns, background work and questions. AgentWake leaves custom status lines in place, which can limit detection of Esc and approval prompts.

@@ -91,6 +91,16 @@ lease or change its process. Idle with active tasks or subagents leaves the
 hold intact. The adapter checks the product directory in `transcriptPath`
 without opening the transcript or saving its path.
 
+T3 Code runs `agy acp` in a separate profile without a terminal status line.
+The hook keeps T3’s opaque profile ID and the turn’s first step count.
+For that profile and an open conversation, AgentWake checks the run status
+and waiting and idle flags in `antigravity-acp/conversation_summaries.db`
+read-only. It matches the conversation ID and ignores earlier steps using
+the hook’s `initialNumSteps`. It never requests message or summary text.
+An idle row can release a cancelled turn but cannot verify a connection.
+If the database is busy or incompatible, normal hook, process exit and quiet
+checks still apply.
+
 Claude Code sends no `Stop` when you press Esc. A crash sends nothing at all.
 Three things cover that:
 
@@ -270,6 +280,7 @@ called for.
 | Codex | `~/.codex/hooks.json` | Same editor. Deleted on removal if nothing else is in it |
 | Antigravity CLI | `~/.gemini/config/hooks.json` | Named `AgentWake` group of [native hooks](https://antigravity.google/docs/hooks/). Only marked commands are removed |
 | Antigravity CLI | `~/.gemini/antigravity-cli/settings.json` | Adds a silent `statusLine` command if the user has none |
+| Antigravity in T3 Code | `~/.t3/userdata/providers/antigravity/<profile>/config/hooks.json` | Same named hooks for existing local ACP profiles |
 | Codex, pre-0.4 | `~/.codex/config.toml` | Removal only: the marked block is cut out and the previous `notify` restored |
 
 Startup never installs or repairs agent files. The setup review records each

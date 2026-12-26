@@ -317,6 +317,7 @@ public final class AgentMonitor: AppLifecycleComponent {
             }
         }
         drainSpoolOnQueue()
+        checkACPStatus(settings, at: timestamp)
 
         if let snapshots = try? snapshotProvider.snapshots() {
             detected = AgentProcessDetector(settings: settings)
@@ -339,6 +340,19 @@ public final class AgentMonitor: AppLifecycleComponent {
             tracker.evidence(for: process, at: timestamp)
         }
         reportChangeIfNeededOnQueue()
+    }
+
+    private func checkACPStatus(_ settings: AgentWakeSettings, at timestamp: Date) {
+        guard let state = settings.integrationStates[AgentKind.antigravityCLI.id],
+              state.status == .installed, let file = state.settingsFile, file.hasSuffix("/config/hooks.json") else { return }
+        for session in engine.sessions where session.agent == .antigravityCLI && session.hasOpenWork {
+            guard let turn = session.acpTurn, !session.turns.isEmpty || session.background != nil else { continue }
+            let home = URL(fileURLWithPath: file).deletingLastPathComponent().deletingLastPathComponent()
+            guard let kind = turn.status(beside: home, conversation: session.sessionID) else { continue }
+            let event = HookAdapterEvent(agent: .antigravityCLI, host: "antigravity-status", event: kind,
+                                         integrationSessionId: session.sessionID, occurredAt: timestamp)
+            applyOnQueue(event, at: timestamp, fromHook: true)
+        }
     }
 
     private func drainSpoolOnQueue() {

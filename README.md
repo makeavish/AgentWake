@@ -54,6 +54,8 @@ Click **Choose Agents**. We recommend turning on **Open at login** so AgentWake 
 
 Already using AgentWake? Your connections and automatic mode preference carry over. Open **Settings → Agents** to check files, verify a connection, or disconnect one agent.
 
+Using Antigravity in **T3 Code**? Start a local Antigravity thread once so T3 creates its profile. In AgentWake, choose **Settings → Agents → Check Files**, then **Review Repair…** for an existing connection. Review the T3 hook path and connect. The next prompt can verify the connection.
+
 ## Working with the lid closed
 
 Keep the lid open for normal use. For a one-time session, plug in your Mac, leave it on a hard surface with airflow and start a task. Choose **Start Desk Session** from the moon menu and set an end time. This covers only the conversations already running.

@@ -5,7 +5,8 @@ import Foundation
 struct AntigravityConfig {
     static let manifest = IntegrationPatcherManifest(
         agentID: AgentKind.antigravityCLI.id,
-        targetFiles: ["~/.gemini/config/hooks.json", "~/.gemini/antigravity-cli/settings.json"],
+        targetFiles: ["~/.gemini/config/hooks.json", "~/.gemini/antigravity-cli/settings.json",
+                      "~/.t3/userdata/providers/antigravity/<profile>/config/hooks.json"],
         ownerMarker: "com.agentwake.integration.antigravity-cli.v1"
     )
     static let events = ["PreInvocation", "PreToolUse", "PostToolUse", "Stop"]

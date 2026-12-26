@@ -64,6 +64,13 @@ follow-up and during a background command. A terminal at its prompt should
 release the assertion once the last task ends. Repeat with `agy -p` and with
 two overlapping conversations.
 
+For T3 Code, start a local Antigravity thread before reviewing the connection.
+Confirm that the profile hook file appears in the review. Send a new prompt
+through T3 and check the app’s assertion by PID. Cancel a reply, deny a tool
+and approve another. With the same ACP process still open, check that the
+last hold releases and that a follow-up turn starts a new one. Disconnect
+and check that unrelated profile hooks remain.
+
 The desk tests use a simulated power backend and clock with the real helper
 protocol. They cover no power reading, loss of power, a failed restore across a
 helper restart, stale leases, fixed deadlines, mismatched IDs, manual timers,

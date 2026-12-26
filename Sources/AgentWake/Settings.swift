@@ -303,6 +303,9 @@ private struct AgentPreference: View {
         if case .started = model.verification(agent) {
             return ("Task in progress", "Waiting for this task to finish.", false)
         }
+        if agent == .antigravityCLI {
+            return ("Needs verification", "Finish a short task in the CLI or T3 Code. Use Check Files after adding a T3 profile.", false)
+        }
         return ("Needs verification", "Check /hooks in \(agent.displayName) and run a short task.", false)
     }
 

@@ -56,6 +56,8 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
     /// Distinguishes a completed model request from fresh model activity.
     /// Optional so both older and newer adapters can use the same spool.
     public var isModelResponse: Bool?
+    /// T3’s opaque profile identifier and first step of this turn. No transcript path.
+    var acpTurn: T3Antigravity?
     /// Ancestors of the hook process, nearest first, with leading shells removed.
     public var ancestry: [ProcessRef]?
     /// Background agents still running when the turn ended.
@@ -78,6 +80,7 @@ public struct HookAdapterEvent: Codable, Equatable, Sendable {
         case subagentID = "subagentId"
         case toolID = "toolId"
         case isModelResponse
+        case acpTurn
         case ancestry
         case backgroundAgentTasks
         case backgroundOtherTasks

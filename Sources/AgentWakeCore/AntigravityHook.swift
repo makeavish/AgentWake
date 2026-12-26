@@ -11,9 +11,10 @@ extension HookAdapterMapper {
         guard context.agent == .antigravityCLI else { throw HookAdapterError.unsupportedAgent(context.agent.id) }
         let input = try JSONDecoder().decode(AntigravityInput.self, from: data)
         guard let name = input.hookEventName else { return input.statusEvent(context) }
-        guard let id = input.conversationId,
-              input.transcriptPath?.contains("/antigravity-cli/brain/\(id.uuidString.lowercased())/") == true
-        else { return nil }
+        guard let id = input.conversationId, let path = input.transcriptPath else { return nil }
+        let suffix = "/brain/\(id.uuidString.lowercased())/"
+        let profile = T3Antigravity.profile(in: path, suffix: suffix)
+        guard profile != nil || path.contains("/antigravity-cli" + suffix) else { return nil }
 
         let root = input.rootConversationId ?? id
         let child = root != id
@@ -52,7 +53,7 @@ extension HookAdapterMapper {
             }
         default: return nil
         }
-        return HookAdapterEvent(
+        var event = HookAdapterEvent(
             agent: .antigravityCLI, host: context.host, event: kind,
             pid: context.processID, processStartTime: context.processStartTime,
             integrationSessionId: root.uuidString.lowercased(),
@@ -62,6 +63,10 @@ extension HookAdapterMapper {
             cwdHash: context.cwdHashSalt.flatMap { salt in input.cwd.map { CWDHash.hmacSHA256($0, salt: salt) } },
             occurredAt: context.now(), eventID: context.eventIDProvider()
         )
+        if let profile, !child, let steps = input.initialNumSteps, steps > 0 {
+            event.acpTurn = T3Antigravity(profileID: profile, minimumSteps: steps)
+        }
+        return event
     }
 }
 
@@ -76,6 +81,7 @@ private struct AntigravityInput: Decodable {
     var transcriptPath: String?
     var cwd: String?
     var invocationNum: Int?
+    var initialNumSteps: Int?
     var toolCall: Tool?
     var fullyIdle: Bool?
     var terminationReason: String?

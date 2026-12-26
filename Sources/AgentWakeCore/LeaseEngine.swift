@@ -177,6 +177,7 @@ public struct SessionLease: Equatable, Identifiable, Sendable {
     /// agy sends synchronous hooks with no turn ID. An older delivery must
     /// never cross a later start or end in the same conversation.
     var antigravityBoundary: Date?
+    var acpTurn: T3Antigravity?
 
     public var hasOpenWork: Bool {
         !turns.isEmpty || !subagents.isEmpty || background != nil || holdWhileOpen
@@ -730,6 +731,9 @@ public final class LeaseEngine {
             guard event.event == .turnStarted, time > sessions[index].lastCloseAt ?? .distantPast else { return false }
         }
         if let boundary = sessions[index].antigravityBoundary, time <= boundary { return false }
+        if event.event == .turnStarted || event.acpTurn != nil {
+            sessions[index].acpTurn = event.acpTurn
+        }
         switch event.event {
         case .turnStarted, .turnFinished, .turnFailed, .turnInterrupted, .sessionIdle:
             sessions[index].antigravityBoundary = time
