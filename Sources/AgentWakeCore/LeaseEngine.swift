@@ -694,21 +694,28 @@ public final class LeaseEngine {
     // MARK: - Internals
 
     private func acceptAntigravity(_ event: HookAdapterEvent, sessionID: String, time: Date, now: Date) -> Bool {
+        let existing = sessionIndex(agent: event.agent, sessionID: sessionID)
         // The terminal is a supplement. It may be showing a remote session
         // or be a different process from the server. Never start work from it.
         if event.isAntigravityStatus {
-            guard let i = sessionIndex(agent: event.agent, sessionID: sessionID), sessions[i].hasOpenWork,
+            guard let i = existing, sessions[i].hasOpenWork,
                   time >= sessions[i].newestEventTime ?? .distantPast else { return false }
             switch event.event {
             case .agentResumed:
                 guard case .waitingForUser = sessions[i].turns.values.first?.state else { return false }
-            case .waitingForUser:
-                guard !sessions[i].turns.isEmpty else { return false }
-            case .sessionIdle: break
+            case .waitingForUser, .sessionIdle: break
             default: return false
             }
         }
-        let index = ensureSession(agent: event.agent, sessionID: sessionID, at: now)
+        // A background command can finish after cancellation or Stop.
+        // Only a following PreInvocation can report a new turn.
+        switch event.event {
+        case .toolFinishedContinuing, .waitingForUser:
+            guard let existing, !sessions[existing].turns.isEmpty else { return false }
+        case .subagentFinished where existing == nil: return false
+        default: break
+        }
+        let index = existing ?? ensureSession(agent: event.agent, sessionID: sessionID, at: now)
         // A released turn can still report background work or a child.
         // Only a later top-level prompt can start holding again.
         if !sessions[index].hasOpenWork, sessions[index].lastCloseReason == .releasedByUser {
@@ -718,10 +725,6 @@ public final class LeaseEngine {
         switch event.event {
         case .turnStarted, .turnFinished, .turnFailed, .turnInterrupted, .sessionIdle:
             sessions[index].antigravityBoundary = time
-        case .toolFinishedContinuing where sessions[index].turns.isEmpty:
-            // A background command can finish after cancellation or Stop.
-            // A following PreInvocation will report any new work.
-            return false
         default: break
         }
         return true

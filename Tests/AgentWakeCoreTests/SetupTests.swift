@@ -245,7 +245,7 @@ struct SetupTests {
         defer { s.cleanup() }
         let settings = s.locations.antigravitySettingsURL
         let old = try s.manager.review(.antigravityCLI)
-        let custom = #"{"statusLine":{"command":"\#(old.command) | my-script"}}"#
+        let custom = #"{"statusLine":{"command":"'/my/status.sh' && \#(old.command)"}}"#
         try s.write(custom, at: settings)
         #expect(throws: IntegrationManagerError.fileChanged) { try s.manager.connect([old]) }
         #expect(!FileManager.default.fileExists(atPath: s.locations.antigravityHooksURL.path))

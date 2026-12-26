@@ -83,6 +83,7 @@ private struct AntigravityInput: Decodable {
     var conversation_id: UUID?
     var agent_state: String?
     var tool_confirmation_pending: Bool?
+    var pending_input_count: Int?
     var task_count: Int?
     var subagents: [Subagent]?
 
@@ -94,7 +95,8 @@ private struct AntigravityInput: Decodable {
         } else if agent_state == "working" {
             kind = .agentResumed
         } else if agent_state == "idle" || agent_state == "error" {
-            guard (task_count ?? 0) == 0, subagents?.contains(where: { $0.status != "completed" }) != true else { return nil }
+            guard (pending_input_count ?? 0) == 0, (task_count ?? 0) == 0,
+                  subagents?.contains(where: { $0.status != "completed" }) != true else { return nil }
             kind = .sessionIdle
         } else {
             return nil

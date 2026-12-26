@@ -21,8 +21,10 @@ struct AntigravityConfig {
     private func owns(_ handler: OrderedJSON) -> Bool {
         // Paths can change when the app moves. Don't replace a user command
         // that wraps our adapter or pipes its output to another program.
-        guard let value = handler["command"]?.stringValue else { return false }
-        return value.hasPrefix("'") && value.hasSuffix("AgentWakeHookAdapter' \(arguments)")
+        guard let value = handler["command"]?.stringValue, value.hasPrefix("'/"),
+              value.hasSuffix("/AgentWakeHookAdapter' \(arguments)") else { return false }
+        // quoteHookPath escapes apostrophes inside the one quoted executable.
+        return value.replacingOccurrences(of: "'\\''", with: "").filter { $0 == "'" }.count == 2
     }
 
     private var hooks: OrderedJSON {

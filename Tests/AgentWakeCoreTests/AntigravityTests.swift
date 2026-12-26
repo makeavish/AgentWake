@@ -102,7 +102,7 @@ struct AntigravityTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let spool = EventSpool(directory: dir)
         let context = HookAdapterContext(agent: .antigravityCLI, host: "antigravity-cli")
-        for fields in [#""task_count":1"#, #""subagents":[{"status":"running"}]"#] {
+        for fields in [#""task_count":1"#, #""pending_input_count":1"#, #""subagents":[{"status":"running"}]"#] {
             let input = #"{"conversation_id":"\#(id)","agent_state":"idle",\#(fields)}"#
             #expect(try HookAdapterMapper.antigravityEvent(from: Data(input.utf8), context: context) == nil)
         }

@@ -561,7 +561,7 @@ public final class HookAdapterRunner {
 
     public func runAntigravityHook(stdin: Data, context: HookAdapterContext) -> HookAdapterRunResult {
         if let event = try? HookAdapterMapper.antigravityEvent(from: stdin, context: context) {
-            try? deliver(event, event.event == .turnStarted ? stdin : nil)
+            try? deliver(event, stdin)
         }
         return HookAdapterRunResult()
     }
