@@ -95,8 +95,10 @@ Antigravity Desktop 2.43.1 can cancel a tool without sending `Stop`.
 For an open Desktop turn, AgentWake reads the run status and idle flag in
 `~/.gemini/antigravity/conversation_summaries.db`. Only a fully idle row
 for the same conversation, product and at least the hook’s initial step
-count can release the hold. This ignores the previous turn’s idle state
-while a follow-up starts. A question from `ask_question` waits for a
+count can release the hold. A restart can reuse the previous idle row’s
+step count. AgentWake waits one polling interval after a Desktop hook
+before trusting the database again. A native `Stop` still takes effect
+immediately. A question from `ask_question` waits for a
 reply. This Desktop version has no separate flag for tool approval waits.
 
 T3 Code runs `agy acp` in a separate profile without a terminal status line.
