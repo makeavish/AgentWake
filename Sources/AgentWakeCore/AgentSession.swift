@@ -3,6 +3,7 @@ import Foundation
 public enum AgentKind: String, Codable, CaseIterable, Equatable, Hashable, Identifiable, Sendable {
     case claudeCode = "claude-code"
     case codexCLI = "codex-cli"
+    case antigravityCLI = "antigravity-cli"
 
     public var id: String {
         rawValue
@@ -14,6 +15,8 @@ public enum AgentKind: String, Codable, CaseIterable, Equatable, Hashable, Ident
             "Claude Code"
         case .codexCLI:
             "Codex CLI"
+        case .antigravityCLI:
+            "Antigravity CLI"
         }
     }
 
@@ -23,6 +26,8 @@ public enum AgentKind: String, Codable, CaseIterable, Equatable, Hashable, Ident
             ["claude", "claude-code"]
         case .codexCLI:
             ["codex", "codex-aarch64-apple-darwin", "codex-x86_64-apple-darwin"]
+        case .antigravityCLI:
+            ["agy"]
         }
     }
 

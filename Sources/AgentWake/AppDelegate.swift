@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A development copy pointed at its own data directory must not edit
-        // the real Claude Code and Codex configuration.
+        // the user's real agent configuration.
         let isDevelopmentCopy = ProcessInfo.processInfo.environment[AgentWakePaths.overrideEnvironmentKey] != nil
         let services = AgentWakeServices(
             lidHelperClient: isDevelopmentCopy ? DisconnectedLidHelperClient() : nil,

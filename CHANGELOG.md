@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Connect Antigravity CLI (`agy`) from setup or **Settings → Agents**. Track local turns, background work and questions. AgentWake leaves custom status lines in place, which can limit detection of Esc and approval prompts.
+
 ## v0.5.2 - 2026-12-17
 
 - See the start of your latest message under each active conversation in the menu and Activity. Enable **Show task previews** in General settings. Previews stay in memory and are off by default.

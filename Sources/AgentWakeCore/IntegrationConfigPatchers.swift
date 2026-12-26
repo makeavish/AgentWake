@@ -256,7 +256,7 @@ public struct ClaudeCodeConfigPatcher {
 
     static func command(adapterPath: String) -> String {
         [
-            shellQuote(adapterPath),
+            quoteHookPath(adapterPath),
             "--mode", "claude-hook",
             "--agent", AgentKind.claudeCode.rawValue,
             "--host", AgentKind.claudeCode.rawValue,
@@ -357,7 +357,7 @@ public struct CodexHooksPatcher {
 
     static func command(adapterPath: String) -> String {
         [
-            shellQuote(adapterPath),
+            quoteHookPath(adapterPath),
             "--mode", "codex-hook",
             "--agent", AgentKind.codexCLI.rawValue,
             "--host", AgentKind.codexCLI.rawValue,
@@ -650,6 +650,6 @@ public enum IntegrationConfigWriter {
     }
 }
 
-private func shellQuote(_ value: String) -> String {
+func quoteHookPath(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }

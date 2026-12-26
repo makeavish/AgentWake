@@ -4,7 +4,7 @@
 
 <h1>AgentWake</h1>
 
-<p><strong>Keep your Mac awake while Claude Code or Codex works. Let it sleep when the work ends.</strong></p>
+<p><strong>Keep your Mac awake while Claude Code, Codex or Antigravity CLI works. Let it sleep when the work ends.</strong></p>
 
 <p>A menu bar app for local agent sessions. No account, no telemetry.<br/>
 Your display can turn off while your agent keeps going.</p>
@@ -35,7 +35,7 @@ AgentWake keeps your Mac awake until **both** tasks finish. You can leave the te
 
 - **Tell your tasks apart.** Open the moon in the menu bar to see which conversations are still running. Turn on **Settings → General → Show task previews** to see the beginning of your latest message under each task.
 - **Catch a question.** When an agent asks for input, AgentWake gives you 15 minutes to respond. Enable local notifications in Settings to see when an agent needs you.
-- **Use a timer instead.** Choose **Keep Awake For** without connecting either agent.
+- **Use a timer instead.** Choose **Keep Awake For** without connecting an agent.
 - **Take your Mac with you.** Choose **Pause AgentWake → Until I Resume**, then **Check Lid Sleep**. Pausing ends timers and turns off automatic mode. Your agents can keep running until macOS sleeps.
 
 ## Install
@@ -48,7 +48,7 @@ AgentWake keeps your Mac awake until **both** tasks finish. You can leave the te
 
 Click **Choose Agents**. We recommend turning on **Open at login** so AgentWake is ready when you sign in. It’s optional and you can change it later in **Settings → General**.
 
-1. Select Claude Code, Codex, or both. **Review Changes** shows the proposed edits before AgentWake writes to your agent files.
+1. Select any combination of Claude Code, Codex and Antigravity CLI (`agy`). **Review Changes** shows the proposed edits before AgentWake writes to your agent files.
 2. Connect your selection. In a new local session, check `/hooks`. In Codex, approve only the AgentWake entries that match the preview.
 3. Run a short task in each agent. AgentWake checks for the start and finish of the same turn. **Finish Later** leaves a shortcut in the menu bar.
 

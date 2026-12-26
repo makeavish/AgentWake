@@ -225,6 +225,7 @@ struct IntegrationContractTests {
         let locations = IntegrationInstallLocations(
             claudeSettingsURL: directory.appendingPathComponent("claude/settings.json"),
             codexConfigURL: directory.appendingPathComponent("codex/config.toml"),
+            geminiHome: directory.appendingPathComponent(".gemini"),
             adapterPath: adapter.path
         )
         let monitor = AgentMonitor(snapshotProvider: NoProcesses(), spool: EventSpool(paths: paths),
@@ -233,7 +234,8 @@ struct IntegrationContractTests {
                                          paths: paths, integrationLocations: locations)
         let review = try services.integrationManager.review(agent)
         try services.integrationManager.connect([review])
-        for event in ["UserPromptSubmit", "Stop"] {
+        let start = agent == .antigravityCLI ? "PreInvocation" : "UserPromptSubmit"
+        for event in [start, "Stop"] {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", review.command]
@@ -243,14 +245,20 @@ struct IntegrationContractTests {
             process.standardOutput = output
             process.standardError = output
             try process.run()
-            let payload = #"{"hook_event_name":"\#(event)","session_id":"first-run","prompt_id":"1","turn_id":"1"}"#
+            let payload: String
+            if agent == .antigravityCLI {
+                let id = "28ac2011-ebff-4c50-9f84-f068385ef9dc"
+                payload = #"{"hookEventName":"\#(event)","conversationId":"\#(id)","transcriptPath":"/test/antigravity-cli/brain/\#(id)/logs/t","invocationNum":0,"fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}"#
+            } else {
+                payload = #"{"hook_event_name":"\#(event)","session_id":"first-run","prompt_id":"1","turn_id":"1"}"#
+            }
             try input.fileHandleForWriting.write(contentsOf: Data(payload.utf8))
             try input.fileHandleForWriting.close()
             let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             #expect(process.terminationStatus == 0 && data.isEmpty)
             monitor.poll()
-            if event == "UserPromptSubmit" {
+            if event == start {
                 #expect(settings.settings.integrationStates[agent.id]?.verifiedTurnAt == nil)
                 #expect(monitor.aggregateHoldState.shouldHold)
             }
@@ -632,6 +640,7 @@ struct IntegrationContractTests {
             installLocations: IntegrationInstallLocations(
                 claudeSettingsURL: claude.appendingPathComponent("settings.json"),
                 codexConfigURL: codex.appendingPathComponent("config.toml"),
+                geminiHome: directory.appendingPathComponent(".gemini"),
                 adapterPath: adapterPath
             ),
             now: { installedAt }

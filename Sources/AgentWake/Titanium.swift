@@ -109,6 +109,9 @@ struct AgentMark: View {
             case .codexCLI:
                 Image(systemName: "terminal.fill").font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Color(rgb: 0x8585ef))
+            case .antigravityCLI:
+                Image(systemName: "sparkle").font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color(rgb: 0x4285f4))
             }
         }
         .frame(width: 25, height: 25)

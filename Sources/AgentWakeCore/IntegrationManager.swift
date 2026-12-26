@@ -7,18 +7,23 @@ public struct IntegrationInstallLocations: Equatable, Sendable {
     public var codexHooksURL: URL
     /// Codex's `config.toml`. Only read to remove what older versions wrote there.
     public var codexConfigURL: URL
+    public var geminiHome: URL
+    public var antigravityHooksURL: URL { geminiHome.appendingPathComponent("config/hooks.json") }
+    public var antigravitySettingsURL: URL { geminiHome.appendingPathComponent("antigravity-cli/settings.json") }
     public var adapterPath: String
 
     public init(
         claudeSettingsURL: URL,
         codexHooksURL: URL? = nil,
         codexConfigURL: URL,
+        geminiHome: URL,
         adapterPath: String
     ) {
         self.claudeSettingsURL = claudeSettingsURL
         self.codexHooksURL = codexHooksURL
             ?? codexConfigURL.deletingLastPathComponent().appendingPathComponent("hooks.json")
         self.codexConfigURL = codexConfigURL
+        self.geminiHome = geminiHome
         self.adapterPath = adapterPath
     }
 
@@ -37,6 +42,7 @@ public struct IntegrationInstallLocations: Equatable, Sendable {
             claudeSettingsURL: claude.appendingPathComponent("settings.json"),
             codexHooksURL: codex.appendingPathComponent("hooks.json"),
             codexConfigURL: codex.appendingPathComponent("config.toml"),
+            geminiHome: fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".gemini"),
             adapterPath: defaultAdapterPath()
         )
     }
@@ -140,6 +146,7 @@ public struct IntegrationReview: Equatable, Identifiable, Sendable {
 }
 
 public enum IntegrationManagerError: Error, Equatable, LocalizedError {
+    case hookNameInUse
     case missingInstallLocations
     case fileChanged
     case missingAdapter
@@ -148,6 +155,8 @@ public enum IntegrationManagerError: Error, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
+        case .hookNameInUse:
+            "Another command uses the AgentWake group in Antigravity’s hooks.json. Check that group before connecting."
         case .fileChanged:
             "A file or its destination changed after review. Check the new preview before connecting."
         case .missingAdapter:
@@ -279,6 +288,8 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
                 let home = file.deletingLastPathComponent()
                 locations.codexHooksURL = home.appendingPathComponent("hooks.json")
                 locations.codexConfigURL = home.appendingPathComponent("config.toml")
+            case .antigravityCLI where file.path.hasSuffix("/config/hooks.json"):
+                locations.geminiHome = file.deletingLastPathComponent().deletingLastPathComponent()
             default: break
             }
         }
@@ -300,6 +311,13 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
             command = CodexHooksPatcher.command(adapterPath: locations.adapterPath)
             definitions = try CodexHooksPatcher().installPlan(currentData: Data(), adapterPath: locations.adapterPath).patchedData
             count = HookAdapterMapper.codexHookEventNames.count
+        case .antigravityCLI:
+            let config = AntigravityConfig(adapterPath: locations.adapterPath)
+            command = config.command
+            let status = steps.first { $0.url == locations.antigravitySettingsURL }
+            let includesStatus = try config.hasStatusCommand(in: status?.plan.patchedData ?? Data())
+            definitions = Data(config.definitions(includeStatus: includesStatus).utf8)
+            count = AntigravityConfig.events.count
         }
         return IntegrationReview(
             agent: agent, files: try steps.map { try $0.review() }, command: command,
@@ -584,11 +602,24 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
             locations.claudeSettingsURL
         case .codexCLI:
             locations.codexHooksURL
+        case .antigravityCLI:
+            locations.antigravityHooksURL
+        }
+    }
+
+    private func antigravitySteps(_ operation: IntegrationPatchOperation, at locations: IntegrationInstallLocations) throws -> [Step] {
+        let config = AntigravityConfig(adapterPath: locations.adapterPath)
+        return try [locations.antigravityHooksURL, locations.antigravitySettingsURL].map { url in
+            let data = try readConfigDataIfPresent(at: url)
+            let plan = try config.plan(operation, data: data, status: url == locations.antigravitySettingsURL)
+            return Step(url: url, currentData: data, plan: plan)
         }
     }
 
     private func installSteps(for agent: AgentKind, locations: IntegrationInstallLocations) throws -> [Step] {
         switch agent {
+        case .antigravityCLI:
+            return try antigravitySteps(.install, at: locations)
         case .claudeCode:
             let current = try readConfigDataIfPresent(at: locations.claudeSettingsURL)
             let plan = try ClaudeCodeConfigPatcher().installPlan(currentData: current, adapterPath: locations.adapterPath)
@@ -613,6 +644,8 @@ public final class IntegrationManager: StubLifecycleComponent, @unchecked Sendab
 
     private func removalSteps(for agent: AgentKind, locations: IntegrationInstallLocations) throws -> [Step] {
         switch agent {
+        case .antigravityCLI:
+            return try antigravitySteps(.remove, at: locations)
         case .claudeCode:
             guard fileManager.fileExists(atPath: locations.claudeSettingsURL.path) else {
                 return []

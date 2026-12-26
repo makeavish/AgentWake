@@ -352,6 +352,7 @@ final class MenuBarApp: NSObject, NSMenuDelegate {
         switch screen {
         case .review: .init(width: 568, height: 568)
         case .verify: .init(width: 552, height: 475)
+        case .choose: .init(width: 552, height: 538)
         default: .init(width: 552, height: 470)
         }
     }

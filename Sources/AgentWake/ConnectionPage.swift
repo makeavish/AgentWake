@@ -8,21 +8,21 @@ struct ConnectionPage: View {
     @ViewState private var privacy = false
     private var verifying: Bool { model.screen == .verify }
     private var firstSetup: Bool { !model.snapshot.settings.hasCompletedOnboarding }
-    private var both: Bool { model.selected.count > 1 }
+    private var multiple: Bool { model.selected.count > 1 }
     private var complete: Bool {
         verifying && !model.selected.isEmpty && model.selected.allSatisfy { agent in
             if case .verified = model.verification(agent) { return true }
             return false
         }
     }
-    private var name: String { both ? "both agents" : model.selected.first?.displayName ?? "agent" }
+    private var name: String { multiple ? "\(model.selected.count) agents" : model.selected.first?.displayName ?? "agent" }
     private var title: String {
         if !verifying { return "Connect \(name)?" }
         if !complete { return "Check a full turn" }
-        return both ? "Both agents connected" : "\(name) connected"
+        return "\(name) connected"
     }
     private var introduction: String {
-        if complete { return "AgentWake saw a task start and finish in \(both ? "each agent" : name)." }
+        if complete { return "AgentWake saw a task start and finish in \(multiple ? "each agent" : name)." }
         if verifying { return "The commands are installed. Run a short task in each agent and let it finish." }
         return "These commands run locally when your agents send events. Check each file before connecting."
     }
@@ -79,7 +79,7 @@ struct ConnectionPage: View {
                         .buttonStyle(SteelKey(secondary: true))
                 } else {
                     Button("Back", action: model.choose).buttonStyle(SteelKey(secondary: true))
-                    Button(both ? "Connect Both" : "Connect \(name)", action: model.connect)
+                    Button("Connect \(name)", action: model.connect)
                         .buttonStyle(SteelKey())
                 }
             }
@@ -108,9 +108,9 @@ struct ConnectionPage: View {
                         Text(otherStop ? "A different turn ended. Waiting for the matching Stop." : "Start received. Waiting for this task to finish.")
                             .foregroundStyle(Color.ink).fontWeight(.medium)
                     default:
-                        Text(agent == .claudeCode
-                             ? "Open a new local Claude Code session. Check AgentWake in /hooks, then run a short task."
-                             : "Open /hooks in Codex. Check and trust each matching entry, including UserPromptSubmit and Stop. Run a short task.")
+                        Text(agent == .codexCLI
+                             ? "Open /hooks in Codex. Check and trust each matching entry, including UserPromptSubmit and Stop. Run a short task."
+                             : "Open a new local \(agent.displayName) session. Check AgentWake in /hooks, then run a short task.")
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -151,7 +151,9 @@ struct ConnectionPage: View {
             if file.url.path != file.target.path {
                 Text("Linked to \(file.target.compactPath)").textSelection(.enabled)
             }
-            if !file.changes {
+            if review.agent == .antigravityCLI {
+                Text(file.summary.joined(separator: " "))
+            } else if !file.changes {
                 Text("The commands already match. No edits needed.")
             } else if legacy {
                 Text("Remove AgentWake’s old block and restore the previous notify command.")

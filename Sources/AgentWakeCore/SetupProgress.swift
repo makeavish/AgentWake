@@ -45,7 +45,7 @@ public struct SetupProgress: Codable, Equatable, Sendable {
     }
 }
 
-/// Only native UserPromptSubmit and Stop events for the same task count.
+/// Only a native turn start and a matching final Stop count.
 /// SessionStart, tool activity, legacy notify and a stop on its own prove less.
 struct TurnCheck {
     struct Key: Hashable {
@@ -66,12 +66,19 @@ struct TurnCheck {
             installation = installedAt
         }
         guard event.schemaVersion == HookAdapterEvent.currentSchemaVersion,
-              event.pid != nil, event.subagentID == nil,
+              event.subagentID == nil,
               let time = event.occurredAt, time >= installedAt, time <= now,
               let session = event.integrationSessionId, !session.isEmpty else { return false }
 
         let key = Key(session: session, turn: event.turnID)
         starts = starts.filter { now.timeIntervalSince($0.value) < 86_400 }
+        if event.isAntigravityStatus {
+            // Esc can interrupt verification without a native Stop. A delayed
+            // terminal update must not cancel verification of a newer prompt.
+            if event.event == .sessionIdle, let start = starts[key], time >= start { starts[key] = nil }
+            return false
+        }
+        guard event.pid != nil else { return false }
         switch event.event {
         case .turnStarted:
             if starts.count >= 64, let oldest = starts.min(by: { $0.value < $1.value }) {
@@ -80,6 +87,7 @@ struct TurnCheck {
             starts[key] = time
             mismatchedStop = false
         case .turnFinished:
+            if event.agent == .antigravityCLI, event.backgroundOtherTasks != 0 { return false }
             // Some Claude versions include prompt_id only on submit. An
             // unnamed Stop is evidence only with one unambiguous start in
             // that session. Never use it to match a different explicit ID.

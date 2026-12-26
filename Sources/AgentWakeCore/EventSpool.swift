@@ -46,7 +46,15 @@ public struct EventSpool: Sendable {
         let millis = UInt64(Date().timeIntervalSince1970 * 1000)
         let unique = UUID().uuidString
         let temporary = directory.appendingPathComponent(".tmp-\(unique)")
-        let final = directory.appendingPathComponent(String(format: "%020llu-%@.json", millis, unique))
+        // The CLI repaints its status as often as every 300 ms. Keep just
+        // the latest snapshot per conversation, even when the app is closed.
+        let name: String
+        if event.isAntigravityStatus, let id = event.integrationSessionId.flatMap(UUID.init(uuidString:)) {
+            name = "status-\(id.uuidString).json"
+        } else {
+            name = String(format: "%020llu-%@.json", millis, unique)
+        }
+        let final = directory.appendingPathComponent(name)
         try data.write(to: temporary, options: [])
         beforePublish(final.lastPathComponent)
         guard rename(temporary.path, final.path) == 0 else {
@@ -71,7 +79,7 @@ public struct EventSpool: Sendable {
         var events: [(String, HookAdapterEvent)] = []
         let decoder = JSONDecoder()
         for name in names.sorted() {
-            let url = directory.appendingPathComponent(name)
+            var url = directory.appendingPathComponent(name)
             if name.hasPrefix(".tmp-") {
                 // A hook that died mid-write leaves one of these behind.
                 if let modified = (try? fileManager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
@@ -82,6 +90,12 @@ public struct EventSpool: Sendable {
             }
             guard name.hasSuffix(".json") else {
                 continue
+            }
+            if name.hasPrefix("status-") {
+                // Claim the snapshot so cleanup cannot unlink a newer one.
+                let claimed = directory.appendingPathComponent(".tmp-\(UUID().uuidString)")
+                guard rename(url.path, claimed.path) == 0 else { continue }
+                url = claimed
             }
 
             defer {

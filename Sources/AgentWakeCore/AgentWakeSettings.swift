@@ -81,6 +81,16 @@ public struct AgentWakeSettings: Codable, Equatable, Sendable {
         notifyWhenWaiting = try container.decodeIfPresent(Bool.self, forKey: .notifyWhenWaiting) ?? false
         showTaskPreviews = (try? container.decode(Bool.self, forKey: .showTaskPreviews)) ?? false
         hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
+        addAntigravityIfMissing()
+    }
+
+    /// Also offer the new agent to existing users. This doesn't install hooks or
+    /// rewrite their settings file just because they opened the new version.
+    mutating func addAntigravityIfMissing() {
+        let id = AgentKind.antigravityCLI.id
+        if !agents.contains(where: { $0.id == id }), !customAgents.contains(where: { $0.id == id }) {
+            agents.append(.antigravity)
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -120,6 +130,10 @@ public struct AgentConfiguration: Codable, Equatable, Sendable {
         self.isEnabled = isEnabled
     }
 
+    static let antigravity = AgentConfiguration(
+        id: AgentKind.antigravityCLI.id, displayName: AgentKind.antigravityCLI.displayName, executableNames: ["agy"]
+    )
+
     public static let v1Defaults = [
         AgentConfiguration(
             id: "claude-code",
@@ -130,7 +144,8 @@ public struct AgentConfiguration: Codable, Equatable, Sendable {
             id: "codex-cli",
             displayName: "Codex CLI",
             executableNames: ["codex"]
-        )
+        ),
+        antigravity
     ]
 }
 
@@ -319,6 +334,7 @@ public struct SettingsExport: Codable, Equatable, Sendable {
             hasCompletedOnboarding: settings.hasCompletedOnboarding
         )
         result.setup = settings.setup
+        result.addAntigravityIfMissing()
         result.notifyWhenWaiting = settings.notifyWhenWaiting
         result.showTaskPreviews = settings.showTaskPreviews
         return result
